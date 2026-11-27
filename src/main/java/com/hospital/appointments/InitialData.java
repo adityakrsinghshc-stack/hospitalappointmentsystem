@@ -9,21 +9,37 @@ import java.time.Period;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
+@Order(0)
 class InitialData implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(InitialData.class);
     static final String DEMO_ADMIN = "admin@hospital.demo";
     static final String DEMO_PASSWORD = "DemoPass123!";
+    static final String DEMO_PATIENT_EMAIL = "patient1@example.test";
+    private static final int DEMO_PATIENT_COUNT = 32;
+    private static final String[] PATIENT_FIRST_NAMES = {"Aarav", "Isha", "Meera", "Ravi", "Nisha", "Kabir", "Sana", "Diya",
+            "Zoya", "Aditi", "Priya", "Kiran", "Ira", "Maya", "Arjun", "Dev"};
+    private static final String[] PATIENT_LAST_NAMES = {"Kapoor", "Menon", "Patel", "Verma"};
+    private static final Map<String, String> DEMO_DOCTOR_NAMES = Map.of(
+            "doctor@hospital.demo", "Dr. Ananya Rao",
+            "rohan@hospital.demo", "Dr. Rohan Mehta",
+            "mira@hospital.demo", "Dr. Mira Shah",
+            "neha@hospital.demo", "Dr. Neha Iyer",
+            "vikram@hospital.demo", "Dr. Vikram Nair");
     static final List<DemoReceptionist> DEMO_RECEPTIONISTS = List.of(
             new DemoReceptionist("reception", "Riya Das"),
             new DemoReceptionist("aditya", "Aditya"));
@@ -72,6 +88,7 @@ class InitialData implements ApplicationRunner {
                     createDemo();
                 }
                 seedDemoReceptionists();
+                seedDemoProfileAccounts();
             } else if (users.count() == 0) {
                 if (adminEmail.isBlank() || adminPassword.isBlank()) {
                     throw new IllegalStateException("Set APP_BOOTSTRAP_EMAIL and APP_BOOTSTRAP_PASSWORD for the first admin.");
@@ -94,12 +111,18 @@ class InitialData implements ApplicationRunner {
 
     static StaffAccount saveAccount(StaffAccounts users, PasswordEncoder passwords, String email, String name,
                                     String password, String role, Long doctorId) {
+        return saveAccount(users, passwords, email, name, password, role, doctorId, null);
+    }
+
+    static StaffAccount saveAccount(StaffAccounts users, PasswordEncoder passwords, String email, String name,
+                                    String password, String role, Long doctorId, Long patientId) {
         StaffAccount user = new StaffAccount();
         user.email = email.trim().toLowerCase(Locale.ROOT);
         user.name = name.trim();
         user.passwordHash = passwords.encode(password);
         user.role = role;
         user.doctorId = doctorId;
+        user.patientId = patientId;
         return users.save(user);
     }
 
@@ -118,14 +141,11 @@ class InitialData implements ApplicationRunner {
             doctor("Dr. Vikram Nair", "Dermatology", dermatology, false, "vikram")
         };
 
-        String[] first = {"Aarav", "Isha", "Meera", "Ravi", "Nisha", "Kabir", "Sana", "Diya",
-                "Zoya", "Aditi", "Priya", "Kiran", "Ira", "Maya", "Arjun", "Dev"};
-        String[] last = {"Kapoor", "Menon", "Patel", "Verma"};
         var patients = new ArrayList<Patient>();
-        for (int i = 0; i < 32; i++) {
+        for (int i = 0; i < DEMO_PATIENT_COUNT; i++) {
             Patient patient = new Patient();
-            patient.name = first[i % first.length] + " " + last[(i + i / first.length) % last.length];
-            patient.email = "patient" + (i + 1) + "@example.test";
+            patient.name = demoPatientName(i);
+            patient.email = demoPatientEmail(i);
             patient.phone = "+91 00000 " + String.format(Locale.ROOT, "%05d", i + 1);
             patient.birthDate = today.minusYears(17 + (i * 7) % 66).minusMonths(i % 12);
             db.persist(patient);
@@ -133,7 +153,6 @@ class InitialData implements ApplicationRunner {
         }
 
         saveAccount(users, passwords, DEMO_ADMIN, "Asha Sen", DEMO_PASSWORD, "ADMIN", null);
-        saveAccount(users, passwords, "doctor@hospital.demo", "Dr. Ananya Rao", DEMO_PASSWORD, "DOCTOR", doctors[0].id);
 
         seedHistory(today, doctors, patients);
         seedSchedule(now, doctors, patients);
@@ -153,6 +172,43 @@ class InitialData implements ApplicationRunner {
                 saveAccount(users, passwords, receptionist.email(), receptionist.name(), DEMO_PASSWORD, "RECEPTIONIST", null);
             }
         }
+    }
+
+    private void seedDemoProfileAccounts() {
+        Map<String, String> expectedPatients = IntStream.range(0, DEMO_PATIENT_COUNT).boxed()
+                .collect(Collectors.toMap(InitialData::demoPatientEmail, InitialData::demoPatientName));
+
+        var patients = db.createQuery("""
+                select patient from Patient patient where patient.active = true and patient.email in :emails
+                order by patient.id
+                """, Patient.class)
+                .setParameter("emails", expectedPatients.keySet()).getResultList();
+        for (Patient patient : patients) {
+            if (patient.name.equals(expectedPatients.get(patient.email))
+                    && !users.existsByEmail(patient.email) && !users.existsByPatientId(patient.id)) {
+                saveAccount(users, passwords, patient.email, patient.name, DEMO_PASSWORD, "PATIENT", null, patient.id);
+            }
+        }
+
+        var doctors = db.createQuery("""
+                select doctor from Doctor doctor where doctor.active = true and doctor.email in :emails
+                """, Doctor.class)
+                .setParameter("emails", DEMO_DOCTOR_NAMES.keySet()).getResultList();
+        for (Doctor doctor : doctors) {
+            if (doctor.name.equals(DEMO_DOCTOR_NAMES.get(doctor.email))
+                    && !users.existsByEmail(doctor.email) && !users.existsByDoctorId(doctor.id)) {
+                saveAccount(users, passwords, doctor.email, doctor.name, DEMO_PASSWORD, "DOCTOR", doctor.id);
+            }
+        }
+    }
+
+    private static String demoPatientEmail(int index) {
+        return "patient" + (index + 1) + "@example.test";
+    }
+
+    private static String demoPatientName(int index) {
+        return PATIENT_FIRST_NAMES[index % PATIENT_FIRST_NAMES.length] + " "
+                + PATIENT_LAST_NAMES[(index + index / PATIENT_FIRST_NAMES.length) % PATIENT_LAST_NAMES.length];
     }
 
     private void seedHistory(LocalDate today, Doctor[] doctors, List<Patient> patients) {

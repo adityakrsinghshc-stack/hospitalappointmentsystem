@@ -3,9 +3,11 @@
 const byId = id => document.getElementById(id);
 const content = byId("content");
 const modal = byId("modal");
-const roles = { ADMIN: "Administrator", RECEPTIONIST: "Receptionist", DOCTOR: "Doctor" };
+const roles = { ADMIN: "Administrator", RECEPTIONIST: "Receptionist", DOCTOR: "Doctor", PATIENT: "Patient" };
 const routes = [
   ["Workspace", "overview", "Overview", "⌂", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
+  ["Workspace", "profile", "My profile", "◎", ["ADMIN", "RECEPTIONIST", "DOCTOR", "PATIENT"]],
+  ["Workspace", "schedule", "My schedule", "☷", ["DOCTOR"]],
   ["Workspace", "appointments", "Appointments", "▤", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
   ["Workspace", "patients", "Patients", "◇", ["ADMIN", "RECEPTIONIST"]],
   ["Workspace", "waitlist", "Waitlist", "≡", ["ADMIN", "RECEPTIONIST"]],
@@ -25,12 +27,14 @@ const state = {
   charts: [],
   patientSearch: "",
   appointment: { date: "", doctorId: "", status: "", risk: "", q: "", page: 0 },
+  scheduleDate: "",
   analytics: { from: "", to: "" },
   reopenDepartmentId: null,
   slots: { doctorId: "", date: "" },
   roster: { date: "" },
   timeZone: "Asia/Kolkata",
   demo: false,
+  demoPatientEmail: "",
   demoMail: false,
   toastTimer: null
 };
@@ -121,7 +125,7 @@ function notify(message) {
 function showReceptionists(show) {
   byId("role-options").hidden = show;
   byId("receptionist-options").hidden = !show;
-  byId("sign-in-title").textContent = show ? "Receptionists" : "Staff sign in";
+  byId("sign-in-title").textContent = show ? "Receptionists" : "Sign in";
   byId("sign-in-description").hidden = show;
   byId("login-form").hidden = show;
   byId("demo-entry-description").hidden = show;
@@ -136,6 +140,7 @@ function signOut(message) {
   destroyCharts();
   state.route = "";
   state.appointment = { date: "", doctorId: "", status: "", risk: "", q: "", page: 0 };
+  state.scheduleDate = "";
   state.patientSearch = "";
   state.slots = { doctorId: "", date: "" };
   state.roster = { date: "" };
@@ -171,6 +176,7 @@ async function login(email, password) {
 function openWorkspace() {
   byId("sign-in").hidden = true;
   byId("workspace").hidden = false;
+  byId("workspace-home").href = session.role === "PATIENT" ? "#profile" : "#overview";
   const user = session.name || session.email;
   byId("user-name").textContent = user;
   byId("user-role").textContent = roles[session.role] || session.role;
@@ -274,8 +280,14 @@ function setMenu(open) {
 
 async function showRoute(focus = false) {
   if (!session) return;
-  const destination = location.hash.slice(1) || "overview";
-  const route = routes.find(item => item[1] === destination && item[4].includes(session.role)) || routes[0];
+  const defaultRoute = session.role === "PATIENT" ? "profile" : "overview";
+  const requestedRoute = location.hash.slice(1);
+  const destination = requestedRoute || defaultRoute;
+  const route = routes.find(item => item[1] === destination && item[4].includes(session.role))
+    || routes.find(item => item[1] === defaultRoute);
+  if (requestedRoute && requestedRoute !== route[1]) {
+    history.replaceState(null, "", "#" + route[1]);
+  }
   const requestId = ++state.request;
   state.route = route[1];
   renderNav();
@@ -340,14 +352,92 @@ async function loadOverview() {
   ] : [
     ["Appointments today", page.totalElements], ["High-risk visits", counts[0].totalElements], ["Booked today", counts[1].totalElements]
   ];
-  return heading(session.role === "DOCTOR" ? "My schedule" : "Appointment overview",
+  return heading("Appointment overview",
     "Today, " + dayLabel(today), staff() ? action("Book appointment", "book", "", "primary") : "") +
     stats(todayStats) +
     panel("Today's appointments", "Open a visit to review its risk and status.", appointmentsTable(page.content),
-      action("Full schedule", "today", "", "quiet", "btn-sm")) +
+      session.role === "DOCTOR" ? link("My schedule", "schedule", "quiet", "btn-sm")
+        : action("Full schedule", "today", "", "quiet", "btn-sm")) +
     (admin() ? panel("On-call coverage", "Obstetric shifts around the clock.", `<div class="panel-pad">${counts.coverageGaps.length ?
       gapList(counts.coverageGaps) : "<p class='mb-0'>No coverage gaps in the current roster window.</p>"}</div>`,
       link("View roster", "roster", "quiet", "btn-sm")) : "");
+}
+
+function shiftTable(shifts, empty) {
+  const labels = { WORK: "Work shift", STAFF: "Work shift", ON_CALL: "On call" };
+  return table(["Shift", "Starts", "Ends"], shifts.map(shift => [
+    h(labels[shift.type] || statusName(shift.type)),
+    h(dateTime(shift.startsAt)),
+    h(dateTime(shift.endsAt))
+  ]), empty);
+}
+
+async function loadProfile() {
+  const profile = await request("/profile");
+  const details = profile.details || {};
+  const rows = [
+    ["Name", h(profile.name)],
+    ["Email", h(profile.email)],
+    ["Role", h(roles[profile.role] || profile.role)]
+  ];
+  if (profile.role === "PATIENT") {
+    rows.push(["Phone", h(details.phone || "—")],
+      ["Date of birth", h(details.birthDate ? dayLabel(details.birthDate) : "—")]);
+  }
+  if (profile.role === "DOCTOR") {
+    rows.push(["Specialty", h(details.specialty || "—")], ["Department", h(details.departmentName || "—")]);
+  }
+  const identity = panel("Account details", "", `<div class="panel-pad profile-details">${detailPairs(rows)}</div>`);
+  const timeZone = profile.timeZone || state.timeZone;
+  if (profile.role === "PATIENT") {
+    const now = localNow();
+    const isUpcoming = row => row.status === "BOOKED" && row.scheduledAt >= now;
+    const appointments = profile.appointments || [];
+    const columns = ["Doctor", "Appointment time", "Status"];
+    const visitRows = visits => visits.map(row => [
+      `<strong>${h(row.doctorName)}</strong><small>${h(row.departmentName)}</small>`,
+      h(dateTime(row.scheduledAt)),
+      statusChip(row.status)
+    ]);
+    return heading("My profile", "") + identity +
+      panel("Upcoming appointments", "Times shown in " + timeZone,
+        table(columns, visitRows(appointments.filter(isUpcoming)), "No upcoming appointments.")) +
+      panel("Appointment history", "", table(columns, visitRows(appointments.filter(row => !isUpcoming(row)).reverse()),
+        "No previous appointments."));
+  }
+  const scheduleLink = profile.role === "DOCTOR" ? link("My schedule", "schedule", "primary") : "";
+  const assignShift = admin() ? action("Add staff shift", "add-staff-shift", "", "quiet", "btn-sm") : "";
+  return heading("My profile", "", scheduleLink) +
+    `<div class="cols profile-layout">${identity}${panel("My shifts", "Times shown in " + timeZone,
+      shiftTable(profile.shifts || [], "No upcoming shifts assigned."), assignShift)}</div>`;
+}
+
+async function loadMySchedule() {
+  const date = state.scheduleDate || hospitalDay();
+  const schedule = await request("/profile/schedule", { query: { date } });
+  const filter = `<form class="filters schedule-filter" id="schedule-filter">
+    ${inputField("date", "Schedule date", "date", schedule.date || date, true)}
+    <button class="btn btn-primary" type="submit">View schedule</button></form>`;
+  const visits = (schedule.appointments || []).map(row => [
+    `<strong>${h(row.patientName)}</strong>`,
+    h(dateTime(row.scheduledAt)),
+    row.emergency ? chip("Emergency", "high") : "Routine",
+    statusChip(row.status),
+    action("Details", "appointment", row.id, "quiet", "btn-sm")
+  ]);
+  const slots = (schedule.availability || []).map(row => [
+    h(dateTime(row.startsAt)),
+    h(dateTime(row.endsAt)),
+    row.reserved ? chip("Reserved", "medium") : "Routine",
+    row.available ? chip("Available", "low") : chip("Unavailable", "neutral")
+  ]);
+  return heading("My schedule", dayLabel(schedule.date || date)) +
+    panel("Assigned patients", "Times shown in " + state.timeZone, filter +
+      table(["Patient", "Appointment time", "Visit type", "Status", "Actions"], visits, "No patients scheduled for this date.")) +
+    `<div class="cols">
+      ${panel("Availability", "", table(["Starts", "Ends", "Slot type", "Status"], slots, "No availability on this date."))}
+      ${panel("On-call shifts", "", shiftTable(schedule.onCall || [], "No on-call shift on this date."))}
+    </div>`;
 }
 
 async function loadAppointments() {
@@ -378,7 +468,8 @@ async function loadPatients() {
     `<strong>${h(row.name)}</strong><small>${h(row.email || "—")}</small>`,
     h(row.phone || "—"), h(row.birthDate ? dayLabel(row.birthDate) : "—"),
     h(row.visitCount ?? 0), h(row.noShowCount ?? 0), chip(row.active ? "Active" : "Inactive", row.active ? "low" : "neutral"),
-    action("Edit", "edit-patient", row.id, "quiet", "btn-sm")
+    `<div class="button-group">${action("Edit", "edit-patient", row.id, "quiet", "btn-sm")}
+      ${row.active ? action("Enable account", "enable-patient-account", row.id, "quiet", "btn-sm") : ""}</div>`
   ]);
   return heading("Patients", "Contact details and attendance history.", action("Add patient", "edit-patient", "", "primary")) +
     panel("Patient records", "", filter +
@@ -391,7 +482,8 @@ async function loadDoctors() {
     `<strong>${h(row.name)}</strong><small>${h(row.email || "—")}</small>`,
     h(row.specialty || "—"), h(row.departmentName || "—"),
     row.obstetric ? chip("Obstetric", "low") : "—", chip(row.active ? "Active" : "Inactive", row.active ? "low" : "neutral"),
-    action("Edit", "edit-doctor", row.id, "quiet", "btn-sm")
+    `<div class="button-group">${action("Edit", "edit-doctor", row.id, "quiet", "btn-sm")}
+      ${row.active ? action("Enable account", "enable-doctor-account", row.id, "quiet", "btn-sm") : ""}</div>`
   ]);
   return heading("Doctors", "Maintain department assignments and obstetric coverage eligibility.",
     action("Add doctor", "edit-doctor", "", "primary")) +
@@ -604,6 +696,8 @@ async function loadReminders() {
 
 const pageLoaders = {
   overview: loadOverview,
+  profile: loadProfile,
+  schedule: loadMySchedule,
   appointments: loadAppointments,
   patients: loadPatients,
   doctors: loadDoctors,
@@ -861,6 +955,39 @@ async function editRecord(type, id, departmentId) {
 
 function morning(date, time) { return date + "T" + time; }
 
+function enableProfileAccount(type, id) {
+  const name = type === "patient" ? "patient" : "doctor";
+  const password = inputField("password", "Initial password", "password", "", true,
+    'autocomplete="new-password" minlength="12" maxlength="72"');
+  showModalForm("Enable " + name + " account", password, "Enable account", values =>
+    request(recordForms[type].path + "/" + id + "/account", { method: "POST", body: { password: values.password } }), {
+      intro: '<p class="muted">This account uses the email on the record. Set an initial password with at least 12 characters.</p>',
+      success: "Profile account enabled."
+    });
+}
+
+async function openStaffShift() {
+  const title = "Add staff shift";
+  const intent = beginDialog(title);
+  try {
+    const accounts = await request("/profile/staff");
+    if (!activeDialog(intent)) return;
+    const members = selectOptions(accounts, "Choose a staff member", "",
+      account => account.name + " (" + (roles[account.role] || account.role) + ")");
+    const fields = selectField("staffId", "Staff member", members, true) +
+      inputField("startsAt", "Starts", "datetime-local", "", true) +
+      inputField("endsAt", "Ends", "datetime-local", "", true);
+    showModalForm(title, fields, "Assign shift", values => {
+      if (values.startsAt >= values.endsAt) throw new Error("The end time must follow the start time.");
+      return request("/profile/shifts", { method: "POST", body: {
+        staffId: Number(values.staffId), startsAt: values.startsAt, endsAt: values.endsAt
+      } });
+    }, { success: "Shift assigned." });
+  } catch (error) {
+    if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
+  }
+}
+
 async function openAvailability(isShift) {
   const title = isShift ? "Add on-call shift" : "Add availability slot";
   const intent = beginDialog(title);
@@ -939,6 +1066,8 @@ async function runAction(name, id, button) {
     case "audit": return openAudit(id);
     case "edit-patient": return editRecord("patient", id);
     case "edit-doctor": return editRecord("doctor", id);
+    case "enable-patient-account": return enableProfileAccount("patient", id);
+    case "enable-doctor-account": return enableProfileAccount("doctor", id);
     case "add-department-doctor": return editRecord("doctor", "", id);
     case "edit-department": return editRecord("department", id);
     case "delete-record": {
@@ -948,6 +1077,7 @@ async function runAction(name, id, button) {
     }
     case "add-slot": return openAvailability(false);
     case "add-shift": return openAvailability(true);
+    case "add-staff-shift": return openStaffShift();
     case "remove-slot": return confirmAction("Remove slot", "Remove this availability slot?", "Remove slot", () =>
       request("/slots/" + id, { method: "DELETE" }), "Slot removed.");
     case "remove-shift": return confirmAction("Remove shift", "Remove this on-call shift?", "Remove shift", () =>
@@ -975,6 +1105,9 @@ async function runAction(name, id, button) {
 window.addEventListener("hashchange", () => showRoute(true));
 byId("menu-toggle").addEventListener("click", () => setMenu(!byId("workspace").classList.contains("nav-open")));
 byId("logout").addEventListener("click", () => signOut());
+byId("demo-patient").addEventListener("click", () => {
+  if (state.demo && state.demoPatientEmail) login(state.demoPatientEmail, "DemoPass123!");
+});
 byId("choose-receptionist").addEventListener("click", () => {
   showReceptionists(true);
   byId("sign-in-title").focus();
@@ -1008,6 +1141,7 @@ content.addEventListener("submit", event => {
   const values = fieldsFrom(form);
   switch (form.id) {
     case "appointment-filter": state.appointment = { ...values, page: 0 }; break;
+    case "schedule-filter": state.scheduleDate = values.date; break;
     case "patient-filter": state.patientSearch = values.q; break;
     case "slot-filter": state.slots = values; break;
     case "roster-filter": state.roster = values; break;
@@ -1024,6 +1158,8 @@ async function setup() {
       state.timeZone = options.timeZone;
     }
     state.demo = options.demo === true;
+    state.demoPatientEmail = state.demo && typeof options.demoPatientEmail === "string" ? options.demoPatientEmail : "";
+    byId("demo-patient").hidden = !state.demoPatientEmail;
     state.demoMail = (options.demoMail ?? options.demo) === true;
     byId("receptionist-list").replaceChildren(...(options.receptionists || []).map(person => {
       const button = document.createElement("button");

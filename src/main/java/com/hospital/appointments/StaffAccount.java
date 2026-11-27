@@ -8,6 +8,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 @Entity
 @Table(name = "staff_users")
@@ -30,10 +32,24 @@ class StaffAccount {
 
     Long doctorId;
 
+    @Column(unique = true)
+    Long patientId;
+
     boolean enabled = true;
 }
 
 interface StaffAccounts extends JpaRepository<StaffAccount, Long> {
-    Optional<StaffAccount> findByEmailAndEnabledTrue(String email);
+    @Query("""
+            select account from StaffAccount account
+            where account.email = :email and account.enabled = true
+            and (account.role <> 'PATIENT' or exists (
+                select patient.id from Patient patient where patient.id = account.patientId and patient.active = true))
+            and (account.role <> 'DOCTOR' or exists (
+                select doctor.id from Doctor doctor where doctor.id = account.doctorId and doctor.active = true))
+            """)
+    Optional<StaffAccount> findByEmailAndEnabledTrue(@Param("email") String email);
+
     boolean existsByEmail(String email);
+    boolean existsByDoctorId(Long doctorId);
+    boolean existsByPatientId(Long patientId);
 }

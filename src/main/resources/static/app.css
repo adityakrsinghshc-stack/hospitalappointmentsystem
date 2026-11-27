@@ -123,6 +123,9 @@ input[type="checkbox"] { accent-color: var(--green); }
 .panel-pad { padding: 17px 19px; }
 .panel-head + .panel-pad { padding-top: 0; }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 15px; align-items: start; }
+.profile-layout { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.profile-details .detail-list { margin-bottom: 0; }
+.schedule-filter > div { flex: 0 1 220px; }
 .chart-box { position: relative; min-height: 205px; height: clamp(205px, 24vw, 265px); margin: 2px 17px 15px; }
 .chart-box p { color: var(--muted); margin: 0; }
 .chart-data { border-top: 1px solid var(--line); }

@@ -1,6 +1,6 @@
 # Aarogya Sadan Hospital Appointment System
 
-Staff can manage appointments, see no-show risk, send reminders, and route urgent obstetric visits to the on-call doctor. The app serves its dashboard and REST API from the same Spring Boot process.
+Staff can manage appointments, see no-show risk, send reminders, and route urgent obstetric visits to the on-call doctor. Patients and staff each have their own profile. The app serves its dashboard and REST API from the same Spring Boot process.
 
 ## Run the demo
 
@@ -18,6 +18,7 @@ Open [http://localhost:8080](http://localhost:8080). The default demo creates an
 | Receptionist (Riya Das) | `reception@hospital.demo` | `DemoPass123!` |
 | Receptionist (Aditya) | `aditya@hospital.demo` | `DemoPass123!` |
 | Doctor | `doctor@hospital.demo` | `DemoPass123!` |
+| Patient | `patient1@example.test` | `DemoPass123!` |
 
 To build from source, install Maven 3.6.3 or later and run the following commands from this project directory.
 
@@ -56,6 +57,14 @@ docker run --rm --memory=512m -p 127.0.0.1:10000:10000 -e APP_BASE_URL=http://lo
 6. Sign in as the doctor to view Dr. Ananya Rao's schedule and risk explanations.
 
 The hospital clock defaults to `Asia/Kolkata`. The demo schedules run relative to the date on which the database was seeded. A fresh database gives you a current set of sample slots and on-call shifts.
+
+## Profiles and shifts
+
+- **Patients** open **My profile** to see their contact details and appointments. The Patient demo option signs in as the first synthetic patient. The other synthetic patient accounts use their own `patientN@example.test` email and the same demo password.
+- **Doctors** use **My profile** for their specialty, department and assigned shifts. **My schedule** shows their availability, on-call shifts, assigned patients and appointment times for the selected date. Other demo doctors sign in as `rohan@hospital.demo`, `mira@hospital.demo`, `neha@hospital.demo`, or `vikram@hospital.demo`.
+- **Admins and receptionists** use **My profile** to see their own work shifts. Admins can use **Add staff shift** to assign a work shift to a staff account.
+
+Admins and receptionists can enable a patient's sign-in from the patient record. Admins can enable a doctor's sign-in from the doctor record. The person uses the email on that record and the password supplied during account setup.
 
 ## Run with MySQL
 
@@ -113,7 +122,7 @@ See the [slide-by-slide analysis](docs/deck-analysis.md) for the requirements us
 
 ## Verification and screenshots
 
-Automated tests cover role and doctor access, risk scoring, concurrent booking and rescheduling, waitlist offers, emergency reservations and overflow, auto no-show exclusions, and reminder replies. Run them with `mvn verify`.
+Automated tests cover account provisioning, profile and doctor schedule privacy, staff shifts, risk scoring, concurrent booking and rescheduling, waitlist offers, emergency reservations and overflow, auto no-show exclusions, and reminder replies. Run them with `mvn verify`.
 
 The browser walkthrough used each of the three staff roles. MySQL 8 and SMTP were exercised with a local database and mail capture server. A mock OpenAI-compatible API verified Spring AI's request contents and template fallback.
 

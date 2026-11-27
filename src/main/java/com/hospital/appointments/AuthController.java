@@ -52,13 +52,15 @@ class AuthController {
     }
 
     record Credentials(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 72) String password) {}
-    record SignIn(String token, String email, String name, String role, Long doctorId) {}
-    record Options(boolean demo, boolean demoMail, String timeZone, List<InitialData.DemoReceptionist> receptionists) {}
+    record SignIn(String token, String email, String name, String role, Long doctorId, Long patientId) {}
+    record Options(boolean demo, boolean demoMail, String timeZone,
+                   List<InitialData.DemoReceptionist> receptionists, String demoPatientEmail) {}
 
     @GetMapping("/options")
     Options options() {
         return new Options(demo, demoMail, clock.getZone().getId(),
-                demo ? InitialData.DEMO_RECEPTIONISTS : List.of());
+                demo ? InitialData.DEMO_RECEPTIONISTS : List.of(),
+                demo ? InitialData.DEMO_PATIENT_EMAIL : null);
     }
 
     @PostMapping("/login")
@@ -79,6 +81,6 @@ class AuthController {
                 .build();
         String token = tokens.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims))
                 .getTokenValue();
-        return new SignIn(token, user.email, user.name, user.role, user.doctorId);
+        return new SignIn(token, user.email, user.name, user.role, user.doctorId, user.patientId);
     }
 }

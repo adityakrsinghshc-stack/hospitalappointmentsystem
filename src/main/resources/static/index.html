@@ -23,15 +23,15 @@
         <p>One place for schedules, patient visits and follow-up.</p>
       </div>
       <div class="brand-band" aria-hidden="true"></div>
-      <p class="brand-footer">Aarogya Sadan Hospital · Staff workspace</p>
+      <p class="brand-footer">Aarogya Sadan Hospital</p>
     </section>
     <section class="sign-in-form" aria-labelledby="sign-in-title">
       <div class="login-card">
-        <h2 id="sign-in-title" tabindex="-1">Staff sign in</h2>
-        <p id="sign-in-description" class="muted">Use your hospital staff account.</p>
+        <h2 id="sign-in-title" tabindex="-1">Sign in</h2>
+        <p id="sign-in-description" class="muted">Use your hospital account.</p>
         <form id="login-form">
-          <label for="email">Work email</label>
-          <input class="form-control" id="email" name="email" type="email" autocomplete="username" required placeholder="name@hospital.example">
+          <label for="email">Email</label>
+          <input class="form-control" id="email" name="email" type="email" autocomplete="username" required>
           <label for="password">Password</label>
           <input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required>
           <button type="submit" class="btn btn-primary btn-block">Sign in <span aria-hidden="true">→</span></button>
@@ -42,6 +42,7 @@
             <button type="button" class="btn btn-quiet" data-demo="admin">Admin</button>
             <button type="button" class="btn btn-quiet" id="choose-receptionist">Receptionist</button>
             <button type="button" class="btn btn-quiet" data-demo="doctor">Doctor</button>
+            <button type="button" class="btn btn-quiet" id="demo-patient" hidden>Patient</button>
           </div>
           <div id="receptionist-options" hidden>
             <p class="muted">Choose a receptionist to continue.</p>
@@ -60,7 +61,7 @@
       <span id="work-date" class="topbar-date"></span>
     </header>
     <aside id="sidebar" class="sidebar">
-      <a class="brand" href="#overview" aria-label="Aarogya Sadan Hospital overview">
+      <a class="brand" id="workspace-home" href="#overview" aria-label="Aarogya Sadan Hospital home">
         <span class="brand-mark" aria-hidden="true"></span>
         <span>Aarogya Sadan Hospital <small>Appointment System</small></span>
       </a>

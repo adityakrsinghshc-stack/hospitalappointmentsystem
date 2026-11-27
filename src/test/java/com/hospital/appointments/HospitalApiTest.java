@@ -138,14 +138,133 @@ class HospitalApiTest {
         mvc.perform(post(cancel)).andExpect(status().isGone());
     }
 
+    @Test
+    void patientProfileShowsOnlyTheSignedInPatientsVisits() throws Exception {
+        String desk = bearer(login("reception@hospital.demo"));
+        JsonNode first = login("patient1@example.test");
+        JsonNode second = login("patient2@example.test");
+        long doctorId = login("doctor@hospital.demo").path("doctorId").asLong();
+        String date = LocalDate.now(clock).plusDays(4).toString();
+        var slots = freeSlots(desk, doctorId, date);
+        JsonNode ownVisit = read(book(desk, first.path("patientId").asLong(), slots.get(0))
+                .andExpect(status().isCreated()));
+        JsonNode otherVisit = read(book(desk, second.path("patientId").asLong(), slots.get(1))
+                .andExpect(status().isCreated()));
+
+        String patient = bearer(first);
+        JsonNode profile = read(mvc.perform(get("/api/profile").header("Authorization", patient)
+                .param("patientId", second.path("patientId").asText())).andExpect(status().isOk()));
+        assertThat(profile.path("role").asText()).isEqualTo("PATIENT");
+        assertThat(profile.path("email").asText()).isEqualTo("patient1@example.test");
+        assertThat(profile.path("details").path("phone").asText()).isNotBlank();
+        assertThat(profile.path("appointments").findValuesAsText("id"))
+                .contains(ownVisit.path("id").asText()).doesNotContain(otherVisit.path("id").asText());
+        mvc.perform(get("/api/patients").header("Authorization", patient)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/appointments/{id}/explanation", otherVisit.path("id").asLong())
+                .header("Authorization", patient)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/profile/schedule").header("Authorization", patient)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/profile/staff").header("Authorization", patient)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void doctorScheduleUsesTheSignedInDoctorAndShowsPatientAndTime() throws Exception {
+        String desk = bearer(login("reception@hospital.demo"));
+        JsonNode firstDoctor = login("doctor@hospital.demo");
+        JsonNode secondDoctor = login("rohan@hospital.demo");
+        long firstDoctorId = firstDoctor.path("doctorId").asLong();
+        long secondDoctorId = secondDoctor.path("doctorId").asLong();
+        long firstPatient = login("patient1@example.test").path("patientId").asLong();
+        long secondPatient = login("patient2@example.test").path("patientId").asLong();
+        String date = LocalDate.now(clock).plusDays(6).toString();
+        JsonNode ownVisit = read(book(desk, firstPatient, freeSlots(desk, firstDoctorId, date).get(0))
+                .andExpect(status().isCreated()));
+        JsonNode otherVisit = read(book(desk, secondPatient, freeSlots(desk, secondDoctorId, date).get(0))
+                .andExpect(status().isCreated()));
+
+        String doctor = bearer(firstDoctor);
+        JsonNode schedule = read(mvc.perform(get("/api/profile/schedule").header("Authorization", doctor)
+                .param("date", date).param("doctorId", String.valueOf(secondDoctorId))).andExpect(status().isOk()));
+        assertThat(schedule.path("date").asText()).isEqualTo(date);
+        JsonNode visits = schedule.path("appointments");
+        assertThat(visits.findValuesAsText("id")).containsExactly(ownVisit.path("id").asText());
+        assertThat(visits.findValuesAsText("id")).doesNotContain(otherVisit.path("id").asText());
+        assertThat(visits.get(0).path("patientName").asText()).isEqualTo(ownVisit.path("patientName").asText());
+        assertThat(visits.get(0).path("scheduledAt").asText()).isEqualTo(ownVisit.path("scheduledAt").asText());
+        assertThat(schedule.path("availability")).isNotEmpty();
+        JsonNode profile = read(mvc.perform(get("/api/profile").header("Authorization", doctor))
+                .andExpect(status().isOk()));
+        assertThat(profile.path("details").path("specialty").asText()).isEqualTo("Internal Medicine");
+    }
+
+    @Test
+    void staffProfilesShowTheirOwnShifts() throws Exception {
+        String admin = bearer(login(InitialData.DEMO_ADMIN));
+        String reception = bearer(login("aditya@hospital.demo"));
+        JsonNode accounts = read(mvc.perform(get("/api/profile/staff").header("Authorization", admin))
+                .andExpect(status().isOk()));
+        JsonNode recipient = StreamSupport.stream(accounts.spliterator(), false)
+                .filter(account -> "Aditya".equals(account.path("name").asText())).findFirst().orElseThrow();
+        assertThat(accounts.findValuesAsText("role")).doesNotContain("PATIENT");
+        String day = LocalDate.now(clock).plusDays(2).toString();
+        String shiftInput = body(Map.of("staffId", recipient.path("id").asLong(),
+                "startsAt", day + "T20:00:00", "endsAt", day + "T21:00:00"));
+        mvc.perform(post("/api/profile/shifts").header("Authorization", reception)
+                .contentType(MediaType.APPLICATION_JSON).content(shiftInput)).andExpect(status().isForbidden());
+        JsonNode shift = read(mvc.perform(post("/api/profile/shifts").header("Authorization", admin)
+                .contentType(MediaType.APPLICATION_JSON).content(shiftInput)).andExpect(status().isCreated()));
+        mvc.perform(post("/api/profile/shifts").header("Authorization", admin)
+                .contentType(MediaType.APPLICATION_JSON).content(shiftInput)).andExpect(status().isConflict());
+        JsonNode receptionProfile = read(mvc.perform(get("/api/profile").header("Authorization", reception))
+                .andExpect(status().isOk()));
+        assertThat(receptionProfile.path("name").asText()).isEqualTo("Aditya");
+        assertThat(receptionProfile.path("shifts").findValuesAsText("id")).contains(shift.path("id").asText());
+        JsonNode adminProfile = read(mvc.perform(get("/api/profile").header("Authorization", admin))
+                .andExpect(status().isOk()));
+        assertThat(adminProfile.path("role").asText()).isEqualTo("ADMIN");
+        assertThat(adminProfile.path("shifts").findValuesAsText("id")).doesNotContain(shift.path("id").asText());
+    }
+
+    @Test
+    void receptionistCanEnableAPatientProfileAccount() throws Exception {
+        String receptionist = bearer(login("reception@hospital.demo"));
+        String email = "profile-test@example.test";
+        String password = "ProfileTest123!";
+        JsonNode patient = read(mvc.perform(post("/api/patients").header("Authorization", receptionist)
+                .contentType(MediaType.APPLICATION_JSON).content(body(Map.of("name", "Profile Test Patient",
+                        "email", email, "phone", "+91 00000 11000", "birthDate", "1988-06-06"))))
+                .andExpect(status().isCreated()));
+        String path = "/api/patients/" + patient.path("id").asLong() + "/account";
+        mvc.perform(post(path).header("Authorization", receptionist).contentType(MediaType.APPLICATION_JSON)
+                .content(body(Map.of("password", password)))).andExpect(status().isCreated());
+        JsonNode signIn = login(email, password);
+        assertThat(signIn.path("role").asText()).isEqualTo("PATIENT");
+        JsonNode profile = read(mvc.perform(get("/api/profile").header("Authorization", bearer(signIn)))
+                .andExpect(status().isOk()));
+        assertThat(profile.path("name").asText()).isEqualTo("Profile Test Patient");
+        assertThat(profile.path("details").path("birthDate").asText()).isEqualTo("1988-06-06");
+        assertThat(profile.path("appointments")).isEmpty();
+    }
+
+    private java.util.List<Long> freeSlots(String token, long doctorId, String date) throws Exception {
+        JsonNode slots = read(mvc.perform(get("/api/slots").param("date", date)
+                .param("doctorId", String.valueOf(doctorId)).header("Authorization", token)).andExpect(status().isOk()));
+        return StreamSupport.stream(slots.spliterator(), false)
+                .filter(slot -> slot.path("available").asBoolean() && !slot.path("reserved").asBoolean())
+                .map(slot -> slot.path("id").asLong()).toList();
+    }
+
     private ResultActions book(String token, long patientId, long slotId) throws Exception {
         return mvc.perform(post("/api/appointments").header("Authorization", token)
                 .contentType(MediaType.APPLICATION_JSON).content(body(Map.of("patientId", patientId, "slotId", slotId))));
     }
 
     private JsonNode login(String email) throws Exception {
+        return login(email, InitialData.DEMO_PASSWORD);
+    }
+
+    private JsonNode login(String email, String password) throws Exception {
         return read(mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                .content(body(Map.of("email", email, "password", InitialData.DEMO_PASSWORD))))
+                .content(body(Map.of("email", email, "password", password))))
                 .andExpect(status().isOk()));
     }
 

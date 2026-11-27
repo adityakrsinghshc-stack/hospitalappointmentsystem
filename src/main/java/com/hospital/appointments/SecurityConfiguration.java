@@ -82,7 +82,8 @@ class SecurityConfiguration {
                         .requestMatchers("/reminders/respond/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/analytics/retrain", "/api/reminders/run").hasRole("ADMIN")
                         .requestMatchers("/api/analytics/**", "/api/reminders/**").hasAnyRole("ADMIN", "RECEPTIONIST")
-                        .requestMatchers("/api/**").authenticated()
+                        .requestMatchers("/api/profile", "/api/profile/**").authenticated()
+                        .requestMatchers("/api/**").hasAnyRole("ADMIN", "RECEPTIONIST", "DOCTOR")
                         .requestMatchers(HttpMethod.GET, "/", "/index.html", "/webjars/**", "/**.css", "/**.js", "/assets/**", "/favicon.ico").permitAll()
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors
@@ -93,8 +94,8 @@ class SecurityConfiguration {
                         .authenticationEntryPoint((request, response, cause) -> unauthorized(response))
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(token -> {
                             StaffAccount account = users.findByEmailAndEnabledTrue(token.getSubject())
-                                    .orElseThrow(() -> new BadCredentialsException("Staff account is disabled."));
-                            var actor = new StaffAccess.Actor(account.email, account.role, account.doctorId);
+                                    .orElseThrow(() -> new BadCredentialsException("The account is unavailable."));
+                            var actor = new StaffAccess.Actor(account.email, account.role, account.doctorId, account.patientId);
                             return UsernamePasswordAuthenticationToken.authenticated(actor, null,
                                     List.of(new SimpleGrantedAuthority("ROLE_" + account.role)));
                         })))
@@ -103,7 +104,7 @@ class SecurityConfiguration {
 
     private static void unauthorized(HttpServletResponse response) throws IOException {
         response.setHeader("WWW-Authenticate", "Bearer");
-        writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "Sign in with a valid staff session.");
+        writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "Sign in with a valid session.");
     }
 
     private static void writeError(HttpServletResponse response, int status, String message) throws IOException {
