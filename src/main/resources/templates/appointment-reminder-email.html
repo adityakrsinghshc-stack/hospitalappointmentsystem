@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8">
+    <title>Appointment reminder</title>
+</head>
+<body style="font: 16px Arial, sans-serif; color: #173442; line-height: 1.5; margin: 24px;">
+    <h1 style="font-size: 24px;">Appointment reminder</h1>
+    <p th:text="${copy}">Please confirm or cancel your upcoming appointment.</p>
+    <p><strong>Appointment time</strong><br><span th:text="${when}">Appointment date and time</span></p>
+    <p><a th:href="${confirmUrl}">Confirm appointment</a></p>
+    <p><a th:href="${cancelUrl}">Cancel appointment</a></p>
+</body>
+</html>

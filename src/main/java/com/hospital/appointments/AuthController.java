@@ -1,0 +1,84 @@
+package com.hospital.appointments;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/auth")
+class AuthController {
+    private final StaffAccounts users;
+    private final PasswordEncoder passwords;
+    private final JwtEncoder tokens;
+    private final Clock clock;
+    private final Duration lifetime;
+    private final boolean demo;
+    private final boolean demoMail;
+    private final String dummyHash;
+
+    AuthController(StaffAccounts users, PasswordEncoder passwords, JwtEncoder tokens, Clock clock,
+                   @Value("${app.jwt.lifetime}") Duration lifetime,
+                   @Value("${app.seed.demo}") boolean demo,
+                   @Value("${app.mail.mode}") String mailMode) {
+        this.users = users;
+        this.passwords = passwords;
+        this.tokens = tokens;
+        this.clock = clock;
+        this.lifetime = lifetime;
+        this.demo = demo;
+        this.demoMail = "demo".equals(mailMode);
+        this.dummyHash = passwords.encode("placeholder-for-unknown-account");
+    }
+
+    record Credentials(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 72) String password) {}
+    record SignIn(String token, String email, String name, String role, Long doctorId) {}
+    record Options(boolean demo, boolean demoMail, String timeZone, List<InitialData.DemoReceptionist> receptionists) {}
+
+    @GetMapping("/options")
+    Options options() {
+        return new Options(demo, demoMail, clock.getZone().getId(),
+                demo ? InitialData.DEMO_RECEPTIONISTS : List.of());
+    }
+
+    @PostMapping("/login")
+    SignIn login(@Valid @RequestBody Credentials request) {
+        StaffAccount user = users.findByEmailAndEnabledTrue(request.email().trim().toLowerCase(Locale.ROOT)).orElse(null);
+        boolean matching = request.password().getBytes(StandardCharsets.UTF_8).length <= 72
+                && passwords.matches(request.password(), user == null ? dummyHash : user.passwordHash);
+        if (user == null || !matching) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Email or password is incorrect.");
+        }
+
+        Instant now = clock.instant();
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .issuer(SecurityConfiguration.ISSUER)
+                .subject(user.email)
+                .issuedAt(now)
+                .expiresAt(now.plus(lifetime))
+                .build();
+        String token = tokens.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims))
+                .getTokenValue();
+        return new SignIn(token, user.email, user.name, user.role, user.doctorId);
+    }
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title th:text="${title}">Appointment response</title>
+    <style>
+        body { background: #eff6f5; color: #19383c; margin: 0; font: 1rem/1.5 system-ui, sans-serif; }
+        main { box-sizing: border-box; width: min(490px, calc(100% - 2rem)); margin: 12vh auto; padding: 2rem;
+               background: #fff; border: 1px solid #d4e4e2; border-radius: 14px; }
+        h1 { margin: 0 0 .75rem; font-size: 1.65rem; line-height: 1.2; }
+        button { margin-top: .25rem; border: 0; border-radius: 8px; padding: .75rem 1rem;
+                 font: inherit; font-weight: 650; background: #126859; color: white; cursor: pointer; }
+        button:focus-visible { outline: 3px solid #19383c; outline-offset: 3px; }
+    </style>
+</head>
+<body>
+    <main>
+        <h1 th:text="${title}">Appointment response</h1>
+        <p th:text="${message}">Use this page to respond to your appointment reminder.</p>
+        <form th:if="${token != null}" th:action="@{/reminders/respond/{token}(token=${token})}" method="post">
+            <button th:text="${button}" type="submit">Submit</button>
+        </form>
+    </main>
+</body>
+</html>

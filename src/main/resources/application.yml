@@ -1,0 +1,59 @@
+server:
+  port: ${PORT:8080}
+  address: ${BIND_ADDRESS:127.0.0.1}
+  error:
+    include-message: never
+spring:
+  application:
+    name: hospital-appointment-system
+  profiles:
+    default: demo
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+  ai:
+    model:
+      chat: ${SPRING_AI_MODEL_CHAT:none}
+      embedding: none
+      image: none
+      moderation: none
+      audio:
+        speech: none
+        transcription: none
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      chat:
+        options:
+          model: ${OPENAI_MODEL:gpt-4o-mini}
+    retry:
+      max-attempts: 1
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:1025}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${SMTP_AUTH:false}
+      mail.smtp.starttls.enable: ${SMTP_STARTTLS:false}
+      mail.smtp.starttls.required: ${SMTP_STARTTLS:false}
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+app:
+  time-zone: ${HOSPITAL_TIME_ZONE:Asia/Kolkata}
+  base-url: ${APP_BASE_URL:${RENDER_EXTERNAL_URL:http://localhost:8080}}
+  ai:
+    enabled: ${APP_AI_ENABLED:false}
+  jwt:
+    secret: ${APP_JWT_SECRET:}
+    lifetime: ${APP_JWT_LIFETIME:PT8H}
+  mail:
+    mode: ${APP_MAIL_MODE:demo}
+    from: ${APP_MAIL_FROM:appointments@hospital.demo}
+    coverage-recipient: ${APP_COVERAGE_RECIPIENT:}
+  seed:
+    demo: ${APP_SEED_DEMO:false}
+  bootstrap:
+    email: ${APP_BOOTSTRAP_EMAIL:}
+    password: ${APP_BOOTSTRAP_PASSWORD:}

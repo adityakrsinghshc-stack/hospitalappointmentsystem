@@ -1,0 +1,1044 @@
+"use strict";
+
+const byId = id => document.getElementById(id);
+const content = byId("content");
+const modal = byId("modal");
+const roles = { ADMIN: "Administrator", RECEPTIONIST: "Receptionist", DOCTOR: "Doctor" };
+const routes = [
+  ["Workspace", "overview", "Overview", "⌂", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
+  ["Workspace", "appointments", "Appointments", "▤", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
+  ["Workspace", "patients", "Patients", "◇", ["ADMIN", "RECEPTIONIST"]],
+  ["Workspace", "waitlist", "Waitlist", "≡", ["ADMIN", "RECEPTIONIST"]],
+  ["Workspace", "emergency", "Obstetric care", "✚", ["ADMIN", "RECEPTIONIST"]],
+  ["Management", "doctors", "Doctors", "◉", ["ADMIN"]],
+  ["Management", "departments", "Departments", "▦", ["ADMIN", "RECEPTIONIST"]],
+  ["Management", "slots", "Availability", "◷", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
+  ["Management", "roster", "On-call roster", "◔", ["ADMIN"]],
+  ["Management", "analytics", "Analytics", "▥", ["ADMIN"]],
+  ["Management", "reminders", "Reminders", "✉", ["ADMIN"]]
+];
+let session = null;
+try { session = JSON.parse(sessionStorage.getItem("harbor-session") || "null"); } catch (_) {}
+const state = {
+  route: "",
+  request: 0,
+  charts: [],
+  patientSearch: "",
+  appointment: { date: "", doctorId: "", status: "", risk: "", q: "", page: 0 },
+  analytics: { from: "", to: "" },
+  reopenDepartmentId: null,
+  slots: { doctorId: "", date: "" },
+  roster: { date: "" },
+  timeZone: "Asia/Kolkata",
+  demo: false,
+  demoMail: false,
+  toastTimer: null
+};
+let fieldNumber = 0;
+
+function h(value) {
+  return String(value ?? "").replace(/[&<>"']/g, character => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[character]);
+}
+
+function hospitalDay() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone: state.timeZone, year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  return parts.year + "-" + parts.month + "-" + parts.day;
+}
+
+function dayLabel(value) {
+  const date = new Date(String(value).slice(0, 10) + "T12:00:00");
+  return isNaN(date) ? String(value ?? "") : new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "short", year: "numeric"
+  }).format(date);
+}
+
+function dateTime(value) {
+  if (!value) return "—";
+  const raw = String(value);
+  if (/[zZ]$|[+-]\d\d:\d\d$/.test(raw)) {
+    const date = new Date(raw);
+    return isNaN(date) ? raw : new Intl.DateTimeFormat("en-GB", {
+      timeZone: state.timeZone, dateStyle: "medium", timeStyle: "short"
+    }).format(date);
+  }
+  const time = raw.slice(11, 16);
+  return dayLabel(raw) + (time ? " · " + time : "");
+}
+
+function percent(number, digits = 0) {
+  return number == null || !Number.isFinite(Number(number)) ? "—" : new Intl.NumberFormat("en", {
+    maximumFractionDigits: digits
+  }).format(number) + "%";
+}
+
+function statusName(value) {
+  if (value === "NO_SHOW") return "No-show";
+  return String(value || "").toLowerCase().replaceAll("_", " ").replace(/^./, start => start.toUpperCase());
+}
+
+function same(value, other) { return String(value) === String(other); }
+function admin() { return session?.role === "ADMIN"; }
+function staff() { return admin() || session?.role === "RECEPTIONIST"; }
+
+async function request(path, options = {}) {
+  const { method = "GET", body, query, quiet = false } = options;
+  const url = new URL("/api" + path, location.origin);
+  for (const [key, value] of Object.entries(query || {})) {
+    if (value != null && value !== "") url.searchParams.set(key, value);
+  }
+  const headers = { Accept: "application/json" };
+  if (session?.token) headers.Authorization = "Bearer " + session.token;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (response.status === 204) return null;
+  const type = response.headers.get("content-type") || "";
+  const data = type.includes("json") ? await response.json() : await response.text();
+  if (!response.ok) {
+    if (response.status === 401 && !quiet && path !== "/auth/login") signOut("Your session ended. Sign in again.");
+    const message = data?.detail || data?.message || data?.error;
+    throw new Error(message || (response.status === 403 ? "Your account does not have access to this action." :
+      response.status === 401 ? "Check your email and password." : "The request could not be completed."));
+  }
+  return data;
+}
+
+function setMessage(node, message) {
+  node.textContent = message || "";
+  node.hidden = !message;
+}
+
+function notify(message) {
+  const toast = byId("toast");
+  setMessage(toast, message);
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => { toast.hidden = true; }, 4600);
+}
+
+function showReceptionists(show) {
+  byId("role-options").hidden = show;
+  byId("receptionist-options").hidden = !show;
+  byId("sign-in-title").textContent = show ? "Receptionists" : "Staff sign in";
+  byId("sign-in-description").hidden = show;
+  byId("login-form").hidden = show;
+  byId("demo-entry-description").hidden = show;
+  setMessage(byId("login-error"), "");
+}
+
+function signOut(message) {
+  session = null;
+  sessionStorage.removeItem("harbor-session");
+  state.request++;
+  if (modal.open) modal.close();
+  destroyCharts();
+  state.route = "";
+  state.appointment = { date: "", doctorId: "", status: "", risk: "", q: "", page: 0 };
+  state.patientSearch = "";
+  state.slots = { doctorId: "", date: "" };
+  state.roster = { date: "" };
+  state.analytics = { from: "", to: "" };
+  state.reopenDepartmentId = null;
+  byId("workspace").hidden = true;
+  content.replaceChildren();
+  byId("sign-in").hidden = false;
+  history.replaceState(null, "", location.pathname);
+  byId("login-form").reset();
+  showReceptionists(false);
+  setMessage(byId("login-error"), message);
+  byId("email").focus();
+}
+
+async function login(email, password) {
+  const form = byId("login-form");
+  const buttons = [...document.querySelectorAll("#sign-in button")];
+  buttons.forEach(button => { button.disabled = true; });
+  setMessage(byId("login-error"), "");
+  try {
+    session = await request("/auth/login", { method: "POST", body: { email, password }, quiet: true });
+    sessionStorage.setItem("harbor-session", JSON.stringify(session));
+    form.reset();
+    openWorkspace();
+  } catch (error) {
+    setMessage(byId("login-error"), error.message);
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+function openWorkspace() {
+  byId("sign-in").hidden = true;
+  byId("workspace").hidden = false;
+  const user = session.name || session.email;
+  byId("user-name").textContent = user;
+  byId("user-role").textContent = roles[session.role] || session.role;
+  byId("initials").textContent = user.split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase();
+  byId("work-date").textContent = new Intl.DateTimeFormat("en-GB", {
+    timeZone: state.timeZone, weekday: "short", day: "numeric", month: "short", year: "numeric"
+  }).format(new Date());
+  showRoute(true);
+}
+
+function action(label, name, id = "", kind = "quiet", className = "") {
+  return `<button type="button" class="btn btn-${kind} ${className}" data-action="${h(name)}" data-id="${h(id)}">${h(label)}</button>`;
+}
+
+function link(label, route, kind = "quiet", className = "") {
+  return `<a class="btn btn-${kind} ${className}" href="#${h(route)}">${h(label)}</a>`;
+}
+
+function heading(title, text, actions = "") {
+  return `<div class="page-heading"><div><h1>${h(title)}</h1>${text ? `<p>${h(text)}</p>` : ""}</div>
+    ${actions ? `<div class="button-group">${actions}</div>` : ""}</div>`;
+}
+
+function panel(title, sub, body, actions = "") {
+  return `<section class="panel"><div class="panel-head"><div><h2>${h(title)}</h2>
+    ${sub ? `<p>${h(sub)}</p>` : ""}</div>${actions}</div>${body}</section>`;
+}
+
+function chip(label, modifier = "") {
+  return `<span class="badge-chip${modifier ? " badge-" + modifier : ""}">${h(label)}</span>`;
+}
+
+function riskChip(row) {
+  if (row.emergency) return chip(row.overflow ? "Overflow" : "Emergency", "high");
+  if (row.riskScore == null) return "—";
+  const level = row.riskScore >= 61 ? "High" : row.riskScore >= 31 ? "Medium" : "Low";
+  return chip(level + " " + row.riskScore, level.toLowerCase());
+}
+
+function statusChip(status) {
+  const modifier = { SHOWED: "low", NO_SHOW: "high", CANCELLED: "neutral", OFFERED: "medium" }[status] || "";
+  return chip(statusName(status), modifier);
+}
+
+function table(headers, rows, empty = "No records to display.") {
+  if (rows.length === 0) return `<p class="empty">${h(empty)}</p>`;
+  return `<div class="table-wrap"><table class="data-table"><thead><tr>${headers.map(header =>
+    `<th scope="col"${header === "Actions" ? ' class="action-cell"' : ""}>${h(header)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(row => `<tr>${row.map((value, index) =>
+      `<td${headers[index] === "Actions" ? ' class="action-cell"' : ""}>${value}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+function stats(entries) {
+  return `<div class="stats">${entries.map(([name, value], index) => `<div class="stat${index === 0 ? " stat-accent" : ""}">
+    <span>${h(name)}</span><strong>${h(value ?? "—")}</strong></div>`).join("")}</div>`;
+}
+
+function selectOptions(items, placeholder, selected, label = item => item.name || item.label) {
+  return (placeholder == null ? "" : `<option value="">${h(placeholder)}</option>`) + items.map(item =>
+    `<option value="${h(item.id)}"${same(item.id, selected) ? " selected" : ""}>${h(label(item))}</option>`).join("");
+}
+
+function inputField(name, label, type, value = "", required = false, extra = "") {
+  const id = "field-" + ++fieldNumber;
+  return `<div><label for="${id}">${h(label)}</label><input class="form-control" id="${id}"
+    name="${h(name)}" type="${h(type)}" value="${h(value)}"${required ? " required" : ""} ${extra}></div>`;
+}
+
+function selectField(name, label, choices, required = false) {
+  const id = "field-" + ++fieldNumber;
+  return `<div><label for="${id}">${h(label)}</label><select class="form-select" id="${id}"
+    name="${h(name)}"${required ? " required" : ""}>${choices}</select></div>`;
+}
+
+function fieldsFrom(form) { return Object.fromEntries(new FormData(form)); }
+
+function renderNav() {
+  let group = "";
+  const sections = [];
+  for (const [nextGroup, key, label, icon, allowed] of routes) {
+    if (!allowed.includes(session.role) || (key === "reminders" && !admin())) continue;
+    if (group !== nextGroup) {
+      group = nextGroup;
+      sections.push(`<div class="nav-group">${h(group)}</div>`);
+    }
+    sections.push(`<a class="nav-link" href="#${key}"${state.route === key ? ' aria-current="page"' : ""}>
+      <span class="nav-icon" aria-hidden="true">${h(icon)}</span>${h(label)}</a>`);
+  }
+  byId("navigation").innerHTML = sections.join("");
+}
+
+function destroyCharts() {
+  state.charts.forEach(chart => chart.destroy());
+  state.charts = [];
+}
+
+function setMenu(open) {
+  byId("workspace").classList.toggle("nav-open", open);
+  byId("menu-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+async function showRoute(focus = false) {
+  if (!session) return;
+  const destination = location.hash.slice(1) || "overview";
+  const route = routes.find(item => item[1] === destination && item[4].includes(session.role)) || routes[0];
+  const requestId = ++state.request;
+  state.route = route[1];
+  renderNav();
+  byId("breadcrumb").textContent = route[2];
+  document.title = route[2] + " | Aarogya Sadan Hospital";
+  setMenu(false);
+  destroyCharts();
+  content.setAttribute("aria-busy", "true");
+  content.innerHTML = heading(route[2], "") + '<p class="empty" role="status">Loading…</p>';
+  if (focus) content.focus();
+  try {
+    const result = await pageLoaders[route[1]]();
+    if (requestId !== state.request) return;
+    content.innerHTML = result.html || result;
+    result.after?.();
+  } catch (error) {
+    if (requestId !== state.request) return;
+    content.innerHTML = heading(route[2], "") +
+      `<div class="panel panel-pad"><p class="form-message" role="alert">${h(error.message)}</p>${action("Try again", "reload")}</div>`;
+  } finally {
+    if (requestId === state.request) content.removeAttribute("aria-busy");
+  }
+}
+
+function appointmentsTable(rows) {
+  return table(["Patient", "Doctor", "Visit time", "Status", "Risk", "Actions"], rows.map(row => [
+    `<strong>${h(row.patientName)}</strong>${row.confirmed ? "<small>Confirmed</small>" : ""}`,
+    `${h(row.doctorName)}<small>${h(row.departmentName)}</small>`,
+    `<span class="text-nowrap">${h(dateTime(row.scheduledAt))}</span>`,
+    statusChip(row.status), riskChip(row), action("Details", "appointment", row.id, "quiet", "btn-sm")
+  ]), "No appointments match this view.");
+}
+
+function boundedPage(number, pages) {
+  return Math.max(0, Math.min(number, Math.max(0, pages - 1)));
+}
+
+function pager(page) {
+  const count = page.totalElements || 0;
+  if (!count) return "";
+  const first = page.number * page.size + 1;
+  return `<div class="pager"><span>${first}–${Math.min(first + page.size - 1, count)} of ${count}</span>
+    <div class="button-group">
+      <button class="btn btn-quiet btn-sm" type="button" data-action="page" data-id="${boundedPage(page.number - 1, page.totalPages)}"
+        ${page.number <= 0 ? "disabled" : ""}>Previous</button>
+      <button class="btn btn-quiet btn-sm" type="button" data-action="page" data-id="${boundedPage(page.number + 1, page.totalPages)}"
+        ${page.number >= page.totalPages - 1 ? "disabled" : ""}>Next</button>
+    </div></div>`;
+}
+
+async function loadOverview() {
+  const today = hospitalDay();
+  const [page, counts] = await Promise.all([
+    request("/appointments", { query: { date: today, size: 8 } }),
+    admin() ? request("/analytics") : Promise.all([
+      request("/appointments", { query: { date: today, risk: "HIGH", size: 1 } }),
+      request("/appointments", { query: { date: today, status: "BOOKED", size: 1 } })
+    ])
+  ]);
+  const todayStats = admin() ? [
+    ["Appointments today", counts.today.appointments], ["High-risk visits", counts.today.highRisk], ["Emergency visits", counts.today.emergencies]
+  ] : [
+    ["Appointments today", page.totalElements], ["High-risk visits", counts[0].totalElements], ["Booked today", counts[1].totalElements]
+  ];
+  return heading(session.role === "DOCTOR" ? "My schedule" : "Appointment overview",
+    "Today, " + dayLabel(today), staff() ? action("Book appointment", "book", "", "primary") : "") +
+    stats(todayStats) +
+    panel("Today's appointments", "Open a visit to review its risk and status.", appointmentsTable(page.content),
+      action("Full schedule", "today", "", "quiet", "btn-sm")) +
+    (admin() ? panel("On-call coverage", "Obstetric shifts around the clock.", `<div class="panel-pad">${counts.coverageGaps.length ?
+      gapList(counts.coverageGaps) : "<p class='mb-0'>No coverage gaps in the current roster window.</p>"}</div>`,
+      link("View roster", "roster", "quiet", "btn-sm")) : "");
+}
+
+async function loadAppointments() {
+  const [page, doctors] = await Promise.all([
+    request("/appointments", { query: { ...state.appointment, size: 12 } }),
+    staff() ? request("/doctors") : Promise.resolve([])
+  ]);
+  const filters = `<form class="filters" id="appointment-filter">
+    <div class="search-field"><label for="q">Search</label><input class="form-control" type="search" id="q" name="q"
+      placeholder="Patient or doctor" value="${h(state.appointment.q)}"></div>
+    ${inputField("date", "Date", "date", state.appointment.date)}
+    ${staff() ? selectField("doctorId", "Doctor", selectOptions(doctors, "All doctors", state.appointment.doctorId)) : ""}
+    ${selectField("status", "Status", selectOptions(["BOOKED", "SHOWED", "NO_SHOW", "CANCELLED"].map(id => ({ id, name: statusName(id) })), "All statuses", state.appointment.status))}
+    ${selectField("risk", "Risk", selectOptions(["LOW", "MEDIUM", "HIGH"].map(id => ({ id, name: statusName(id) })), "All levels", state.appointment.risk))}
+    <button class="btn btn-primary" type="submit">Apply</button>
+    ${action("Clear", "clear-appointments")}</form>`;
+  return heading("Appointments", "Search, filter and review scheduled visits.", staff() ? action("Book appointment", "book", "", "primary") : "") +
+    panel("Appointment list", "", filters + appointmentsTable(page.content) + pager(page));
+}
+
+async function loadPatients() {
+  const patients = await request("/patients", { query: { q: state.patientSearch } });
+  const filter = `<form class="filters" id="patient-filter">
+    <div class="search-field"><label for="patient-search">Search</label><input class="form-control" type="search" id="patient-search"
+      name="q" placeholder="Name, email or phone" value="${h(state.patientSearch)}"></div>
+    <button class="btn btn-primary" type="submit">Find patients</button></form>`;
+  const records = patients.map(row => [
+    `<strong>${h(row.name)}</strong><small>${h(row.email || "—")}</small>`,
+    h(row.phone || "—"), h(row.birthDate ? dayLabel(row.birthDate) : "—"),
+    h(row.visitCount ?? 0), h(row.noShowCount ?? 0), chip(row.active ? "Active" : "Inactive", row.active ? "low" : "neutral"),
+    action("Edit", "edit-patient", row.id, "quiet", "btn-sm")
+  ]);
+  return heading("Patients", "Contact details and attendance history.", action("Add patient", "edit-patient", "", "primary")) +
+    panel("Patient records", "", filter +
+      table(["Name", "Phone", "Date of birth", "Visits", "No-shows", "Status", "Actions"], records, "No patients match this search."));
+}
+
+async function loadDoctors() {
+  const doctors = await request("/doctors");
+  const records = doctors.map(row => [
+    `<strong>${h(row.name)}</strong><small>${h(row.email || "—")}</small>`,
+    h(row.specialty || "—"), h(row.departmentName || "—"),
+    row.obstetric ? chip("Obstetric", "low") : "—", chip(row.active ? "Active" : "Inactive", row.active ? "low" : "neutral"),
+    action("Edit", "edit-doctor", row.id, "quiet", "btn-sm")
+  ]);
+  return heading("Doctors", "Maintain department assignments and obstetric coverage eligibility.",
+    action("Add doctor", "edit-doctor", "", "primary")) +
+    panel("Doctor directory", "", table(["Name", "Specialty", "Department", "Coverage", "Status", "Actions"], records));
+}
+
+async function loadDepartments() {
+  const [departments, doctors] = await Promise.all([request("/departments"), request("/doctors")]);
+  const canManageDepartments = admin();
+  const reopenDepartmentId = state.reopenDepartmentId;
+  state.reopenDepartmentId = null;
+  const records = departments.map(department => {
+    const assignedDoctors = doctors.filter(doctor => same(doctor.departmentId, department.id));
+    const doctorList = assignedDoctors.length
+      ? `<ul>${assignedDoctors.map(doctor => `<li><strong>${h(doctor.name)}</strong>
+          <small>${h(doctor.specialty)}${doctor.active ? "" : " · Inactive"}</small></li>`).join("")}</ul>`
+      : '<p class="muted">No doctors assigned.</p>';
+    const addDoctor = department.active
+      ? action("Add doctor", "add-department-doctor", department.id, "quiet", "btn-sm department-add-doctor")
+      : "";
+    const record = [
+      `<details class="department-roster"${same(department.id, reopenDepartmentId) ? " open" : ""}>
+        <summary>${h(department.name)}</summary>${doctorList}${addDoctor}
+      </details>`,
+      chip(department.active ? "Active" : "Inactive", department.active ? "low" : "neutral")
+    ];
+    if (canManageDepartments) record.push(action("Edit", "edit-department", department.id, "quiet", "btn-sm"));
+    return record;
+  });
+  const columns = canManageDepartments ? ["Department", "Status", "Actions"] : ["Department", "Status"];
+  return heading("Departments", "", canManageDepartments ? action("Add department", "edit-department", "", "primary") : "") +
+    panel("Department list", "Open a department to view or add doctors.", table(columns, records));
+}
+
+async function loadSlots() {
+  const date = state.slots.date || hospitalDay();
+  const [slots, doctors] = await Promise.all([
+    request("/slots", { query: { date, doctorId: state.slots.doctorId } }),
+    staff() ? request("/doctors") : Promise.resolve([])
+  ]);
+  const filters = `<form class="filters" id="slot-filter">
+    ${inputField("date", "Date", "date", date, true)}
+    ${staff() ? selectField("doctorId", "Doctor", selectOptions(doctors, "All doctors", state.slots.doctorId)) : ""}
+    <button class="btn btn-primary" type="submit">Apply</button></form>`;
+  const records = slots.map(row => [
+    `<strong>${h(row.doctorName)}</strong>`, h(dateTime(row.startsAt)), h(dateTime(row.endsAt)),
+    chip(row.reserved ? "Emergency" : "Standard", row.reserved ? "high" : ""),
+    chip(!row.active ? "Inactive" : row.available ? "Available" : "Unavailable", row.active && row.available ? "low" : "neutral"),
+    ...(admin() ? [row.active && row.available ? action("Remove", "remove-slot", row.id, "quiet", "btn-sm") : "—"] : [])
+  ]);
+  return heading("Availability", "View doctors’ slots and emergency reservations.", admin() ? action("Add slot", "add-slot", "", "primary") : "") +
+    panel("Doctor slots", "", filters + table(["Doctor", "Starts", "Ends", "Type", "Availability", ...(admin() ? ["Actions"] : [])],
+      records, "No slots are scheduled for this date."));
+}
+
+async function loadWaitlist() {
+  const entries = await request("/waitlist");
+  const records = entries.map(row => [
+    `<strong>${h(row.patientName)}</strong>`, h(row.doctorName), h(dateTime(row.createdAt)),
+    statusChip(row.status), row.offeredAt ? h(dateTime(row.offeredAt)) : "—",
+    row.status === "OFFERED" ? `<div class="button-group">${action("Accept", "accept-offer", row.id, "primary", "btn-sm")}
+    ${action("Decline", "decline-offer", row.id, "quiet", "btn-sm")}</div>` : "—"
+  ]);
+  return heading("Waitlist", "Review and record responses to appointment offers.",
+    action("Add to waitlist", "add-waitlist", "", "primary")) +
+    panel("Waiting patients", "When a slot opens, it is offered to the next waiting patient.",
+      table(["Patient", "Doctor", "Added", "Status", "Offered", "Actions"], records));
+}
+
+function gapList(gaps) {
+  return `<ul class="mb-0">${gaps.map(gap => `<li>${h(dateTime(gap.startsAt))} to ${h(dateTime(gap.endsAt))}</li>`).join("")}</ul>`;
+}
+
+async function loadRoster() {
+  const date = state.roster.date || hospitalDay();
+  const [shifts, gaps] = await Promise.all([
+    request("/on-call", { query: { date } }), request("/on-call/gaps", { query: { date } })
+  ]);
+  const filter = `<form class="filters" id="roster-filter">${inputField("date", "Date", "date", date, true)}
+    <button class="btn btn-primary" type="submit">Apply</button></form>`;
+  return heading("On-call roster", "Schedule continuous obstetric coverage.", action("Add shift", "add-shift", "", "primary")) +
+    panel("Coverage gaps", "", `<div class="panel-pad">${gaps.length ? gapList(gaps) :
+      "<p class='mb-0'>The roster covers the full selected day.</p>"}</div>`) +
+    panel("Obstetric shifts", "", filter + table(["Doctor", "Starts", "Ends", "Actions"], shifts.map(row => [
+      `<strong>${h(row.doctorName)}</strong>`, h(dateTime(row.startsAt)), h(dateTime(row.endsAt)),
+      action("Remove", "remove-shift", row.id, "quiet", "btn-sm")
+    ]), "No on-call shifts are scheduled for this date."));
+}
+
+async function loadEmergency() {
+  const date = hospitalDay();
+  const [appointments, shifts] = await Promise.all([
+    request("/appointments", { query: { date, risk: "EMERGENCY" } }), request("/on-call", { query: { date } })
+  ]);
+  return heading("Obstetric care", "Priority scheduling for pregnant patients.",
+    action("Record emergency visit", "add-emergency", "", "primary")) +
+    '<p class="hint hint-urgent">For labor or heavy bleeding, go directly to the hospital emergency department or call an ambulance.</p>' +
+    panel("Today's emergency visits", "Reserved slots are used first. Overflow goes to the on-call doctor.",
+      appointmentsTable(appointments.content)) +
+    panel("Today's on-call doctors", "", table(["Doctor", "Starts", "Ends"], shifts.map(row => [
+      `<strong>${h(row.doctorName)}</strong>`, h(dateTime(row.startsAt)), h(dateTime(row.endsAt))
+    ]), "The roster has no shifts for today."));
+}
+
+function ratesTable(rows, label) {
+  return table([label, "Showed", "No-show", "Rate"], rows.map(row => [
+    h(row.label), h(row.showed), h(row.noShows), h(percent(row.noShowRate, 1))
+  ]), "No completed visits in this period.");
+}
+
+function chartArea(id, description, empty = false) {
+  return `<div class="chart-box">${empty ? "<p>No completed visits in this period.</p>" :
+    `<canvas id="${id}" role="img" aria-label="${h(description)}"><p>${h(description)}</p></canvas>`}</div>`;
+}
+
+function modelPanel(model) {
+  const weights = Object.entries(model.weights || {}).map(([key, value]) => [
+    h(key.replaceAll("_", " ").replace(/([a-z])([A-Z])/g, "$1 $2")), h(Number.isFinite(Number(value)) ? Number(value).toFixed(3) : "—")
+  ]);
+  if (model.intercept != null) weights.push(["Intercept", h(Number(model.intercept).toFixed(3))]);
+  const details = model.trained ? stats([
+    ["Precision", percent(model.precision == null ? null : model.precision * 100, 1)],
+    ["Recall", percent(model.recall == null ? null : model.recall * 100, 1)],
+    ["Accuracy", percent(model.accuracy == null ? null : model.accuracy * 100, 1)]
+  ]) + `<p class="text-small mb-0">Trained ${h(dateTime(model.trainedAt))} · ${h(model.trainCount)} training samples · ${h(model.testCount)} held-out samples</p>` :
+    `<p class="mb-0">Rule-based scoring is active. ${h(model.sampleCount ?? 0)} labeled samples available for training.</p>`;
+  return panel("No-show model", "Evaluation uses held-out appointment outcomes.",
+    `<div class="panel-pad">${details}</div>` + (model.trained ? table(["Feature", "Learned weight"], weights) : ""),
+    action("Train now", "retrain", "", "quiet", "btn-sm"));
+}
+
+function mountAnalyticsCharts(data) {
+  const trend = byId("trend-chart");
+  const weekday = byId("weekday-chart");
+  if (!window.Chart) {
+    [trend, weekday].filter(Boolean).forEach(canvas => {
+      const message = document.createElement("p");
+      message.textContent = "Chart unavailable. The values are listed below.";
+      canvas.replaceWith(message);
+    });
+    return;
+  }
+  const y = { beginAtZero: true, suggestedMax: 25, max: 100, ticks: { callback: value => value + "%" }, grid: { color: "#e8eee8" } };
+  const x = { grid: { display: false }, ticks: { maxTicksLimit: 8 } };
+  if (trend) state.charts.push(new window.Chart(trend, {
+    type: "line",
+    data: { labels: data.trend.map(row => dayLabel(row.label)), datasets: [
+      { label: "Actual", data: data.trend.map(row => row.observedNoShowRateAmongPredictions), borderColor: "#21664e", backgroundColor: "#21664e", tension: .28, spanGaps: true },
+      { label: "Predicted", data: data.trend.map(row => row.predictedNoShowRate), borderColor: "#8e570d", backgroundColor: "#8e570d", borderDash: [5, 4], tension: .28, spanGaps: true }
+    ] },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: "bottom" } }, scales: { x, y } }
+  }));
+  if (weekday) state.charts.push(new window.Chart(weekday, {
+    type: "bar",
+    data: { labels: data.byWeekday.map(row => row.label), datasets: [
+      { label: "No-show rate", data: data.byWeekday.map(row => row.noShowRate), backgroundColor: "#357c63", borderRadius: 5, maxBarThickness: 37 }
+    ] },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
+      scales: { x: { ...x, ticks: { maxTicksLimit: 7 } }, y } }
+  }));
+}
+
+async function loadAnalytics() {
+  const data = await request("/analytics", { query: state.analytics });
+  const dateFilter = `<form class="filters" id="analytics-filter">
+    ${inputField("from", "From", "date", data.from, true)}
+    ${inputField("to", "Through", "date", data.to, true)}
+    <button class="btn btn-primary" type="submit">Apply</button></form>`;
+  const trendRows = data.trend.map(row => [
+    h(dayLabel(row.label)), h(percent(row.observedNoShowRateAmongPredictions, 1)), h(percent(row.predictedNoShowRate, 1)),
+    h(row.predictionCount)
+  ]);
+  return {
+    html: heading("Analytics", "Compare no-show predictions with recorded outcomes." +
+      (state.demo ? " Demo results use synthetic appointments." : "")) +
+      panel("Reporting period", "", dateFilter) +
+      '<div class="cols">' +
+      panel("Predicted vs. actual", "Daily no-show rate among visits with predictions",
+        chartArea("trend-chart", "Line chart of predicted and actual daily no-show rates", !data.trend.some(row => row.predictionCount > 0)) +
+        `<details class="chart-data"><summary>View chart data</summary>${table(["Date", "Actual", "Predicted", "Predictions"],
+          trendRows, "No outcomes or predictions found.")}</details>`) +
+      panel("No-shows by weekday", "Completed visits", chartArea("weekday-chart", "Bar chart of no-show rates by weekday",
+        !data.byWeekday.some(row => row.noShowRate != null)) +
+        `<details class="chart-data"><summary>View chart data</summary>${ratesTable(data.byWeekday, "Weekday")}</details>`) + "</div>" +
+      '<div class="cols">' + panel("By doctor", "", ratesTable(data.byDoctor, "Doctor")) +
+      panel("By department", "", ratesTable(data.byDepartment, "Department")) + "</div>" + modelPanel(data.model),
+    after: () => mountAnalyticsCharts(data)
+  };
+}
+
+function emailResponseLink(label, value) {
+  if (!value) return "";
+  try {
+    const url = new URL(value, location.origin);
+    if (!["https:", "http:"].includes(url.protocol)) return "";
+    return `<a class="btn btn-quiet btn-sm" href="${h(url.href)}" target="_blank" rel="noopener noreferrer">${h(label)}</a>`;
+  } catch (_) { return ""; }
+}
+
+async function loadReminders() {
+  const mail = state.demoMail ? await request("/reminders/demo") : [];
+  const details = mail.map(row => `<details><summary><strong>${h(row.subject)}</strong> · ${h(row.recipient)}
+    <span class="text-small">${h(dateTime(row.sentAt))}</span></summary><p class="detail-area">${h(row.text)}</p>
+    <div class="button-group">${emailResponseLink("Open confirmation", row.confirmUrl)}${emailResponseLink("Open cancellation", row.cancelUrl)}</div></details>`);
+  return heading("Reminders", "Manage emails for tomorrow’s appointments.", action("Run reminder job", "run-reminders", "", "primary")) +
+    panel("Reminder schedule", "", '<div class="panel-pad"><p class="mb-0">The default schedule runs daily at 09:00 hospital time. The job skips emails already delivered for the current booking.</p></div>') +
+    (state.demoMail ? panel("Demo outbox", "Captured email from the local demonstration transport.",
+      details.length ? `<div class="panel-pad mail-list">${details.join("")}</div>` : '<p class="empty">No emails have been captured yet.</p>') : "");
+}
+
+const pageLoaders = {
+  overview: loadOverview,
+  appointments: loadAppointments,
+  patients: loadPatients,
+  doctors: loadDoctors,
+  departments: loadDepartments,
+  slots: loadSlots,
+  waitlist: loadWaitlist,
+  roster: loadRoster,
+  emergency: loadEmergency,
+  analytics: loadAnalytics,
+  reminders: loadReminders
+};
+
+const dialogBody = byId("modal-body");
+let dialogRequest = 0;
+
+function openDialog(title, body) {
+  byId("modal-title").textContent = title;
+  dialogBody.innerHTML = body;
+  if (!modal.open) modal.showModal();
+}
+
+function modalError(error) {
+  const message = dialogBody.querySelector(".form-message") || document.createElement("p");
+  message.className = "form-message";
+  message.setAttribute("role", "alert");
+  if (!message.isConnected) dialogBody.prepend(message);
+  setMessage(message, error.message);
+}
+
+function beginDialog(title) {
+  openDialog(title, '<p class="muted mb-0" role="status">Loading…</p>');
+  return ++dialogRequest;
+}
+
+function activeDialog(number) {
+  return modal.open && number === dialogRequest && session != null;
+}
+
+function showModalForm(title, fields, submitLabel, submit, options = {}) {
+  openDialog(title, `<form id="dialog-form">${options.intro || ""}<div class="form-grid">${fields}</div>
+    ${options.note || ""}<p class="form-message" role="alert" hidden></p><div class="dialog-actions">
+    ${options.secondary || ""}${action("Close", "close")}
+    <button class="btn btn-${options.danger ? "danger" : "primary"}" type="submit">${h(submitLabel)}</button></div></form>`);
+  const form = byId("dialog-form");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector("[type=submit]");
+    if (button.disabled) return;
+    button.disabled = true;
+    setMessage(form.querySelector(".form-message"), "");
+    try {
+      const data = await submit(fieldsFrom(form), form);
+      if (modal.open && form.isConnected) modal.close();
+      notify(options.success || "Changes saved.");
+      await showRoute();
+      if (options.after && session) await options.after(data);
+    } catch (error) {
+      if (form.isConnected && modal.open) modalError(error);
+      else notify(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return form;
+}
+
+function confirmAction(title, prompt, label, submit, success, danger = true) {
+  showModalForm(title, "", label, submit, { intro: `<p>${h(prompt)}</p>`, danger, success });
+}
+
+function detailPairs(pairs) {
+  return `<dl class="detail-list">${pairs.map(([label, value]) => `<dt>${h(label)}</dt><dd>${value}</dd>`).join("")}</dl>`;
+}
+
+async function openAppointment(id) {
+  const intent = beginDialog("Appointment details");
+  try {
+    const row = await request("/appointments/" + id);
+    if (!activeDialog(intent)) return;
+    const started = String(row.scheduledAt).slice(0, 16) <= localNow().slice(0, 16);
+    const attendanceDay = String(row.scheduledAt).slice(0, 10) <= hospitalDay();
+    const editable = !row.emergency && !started;
+    const actions = staff() && row.status === "BOOKED" ? [
+      editable ? action("Reschedule", "reschedule", id) : "",
+      attendanceDay ? action("Mark showed", "showed", id) : "",
+      started ? action("Mark no-show", "no-show", id) : "",
+      editable ? action("Cancel visit", "cancel-visit", id, "danger") : ""
+    ].join("") : "";
+    openDialog("Appointment details", detailPairs([
+      ["Patient", h(row.patientName)],
+      ["Doctor", h(row.doctorName) + (row.departmentName ? " · " + h(row.departmentName) : "")],
+      ["Scheduled", h(dateTime(row.scheduledAt))],
+      ["Status", statusChip(row.status)],
+      ["Risk", riskChip(row)],
+      ...(row.emergency ? [] : [
+        ["Rule score", row.ruleScore == null ? "—" : h(row.ruleScore + " / 100")],
+        ["Model probability", h(percent(row.predictedProbability == null ? null : row.predictedProbability * 100, 1))],
+        ["Reminder", row.reminderSent ? "Sent" : "Pending"],
+        ["Patient response", row.confirmed ? "Confirmed" : "Awaiting confirmation"]
+      ])
+    ]) + (row.emergency ? "" : `<h3 class="h6">Risk factors</h3><p class="detail-area">${h(row.riskDetails || "No risk factors recorded.")}</p>
+      <div class="button-group">${action("Explain score", "explanation", id, "quiet", "btn-sm")}</div>
+      <div id="risk-explanation" class="detail-area mt-2" aria-live="polite"></div>`) +
+      `<div class="dialog-actions">${action("Audit history", "audit", id)}${actions}</div>`);
+  } catch (error) {
+    if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
+  }
+}
+
+async function getExplanation(id, button) {
+  const target = byId("risk-explanation");
+  button.disabled = true;
+  target.textContent = "Generating explanation…";
+  try {
+    const explanation = await request("/appointments/" + id + "/explanation");
+    target.textContent = explanation.text + (explanation.source === "SPRING_AI" ? " (Spring AI)" : " (Template)");
+  } catch (error) {
+    target.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function openAudit(id) {
+  const intent = beginDialog("Appointment audit");
+  try {
+    const history = await request("/appointments/" + id + "/audit");
+    if (!activeDialog(intent)) return;
+    openDialog("Appointment audit", history.length ? `<ul class="audit-list">${history.map(row =>
+      `<li><strong>${h(statusName(row.action))}</strong><small>${h(dateTime(row.createdAt))} · ${h(row.actor)}</small>
+      ${row.details ? `<span>${h(row.details)}</span>` : ""}</li>`).join("")}</ul>` : "<p>No audit entries are available.</p>");
+    dialogBody.insertAdjacentHTML("beforeend", `<div class="dialog-actions">${action("Back to appointment", "appointment", id)}</div>`);
+  } catch (error) {
+    if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
+  }
+}
+
+const activeOnly = rows => rows.filter(row => row.active !== false);
+
+async function openBooking(appointmentId = "") {
+  const reschedule = Boolean(appointmentId);
+  const title = reschedule ? "Reschedule appointment" : "Book appointment";
+  const intent = beginDialog(title);
+  try {
+    const [doctors, patients, appointment] = await Promise.all([
+      request("/doctors"),
+      reschedule ? Promise.resolve([]) : request("/patients"),
+      reschedule ? request("/appointments/" + appointmentId) : Promise.resolve(null)
+    ]);
+    if (!activeDialog(intent)) return;
+    const fields = (reschedule ? "" : selectField("patientId", "Patient", selectOptions(activeOnly(patients), "Choose a patient", "",
+      patient => patient.name + (patient.email ? " · " + patient.email : "")), true)) +
+      selectField("doctorId", "Doctor", selectOptions(activeOnly(doctors), "Choose a doctor", appointment?.doctorId,
+        doctor => doctor.name + (doctor.departmentName ? " · " + doctor.departmentName : "")), true) +
+      inputField("date", "Visit date", "date", appointment?.scheduledAt?.slice(0, 10) || hospitalDay(), true,
+        `min="${h(hospitalDay())}"`) +
+      selectField("slotId", "Available time", '<option value="">Choose a doctor and date</option>', true);
+    const form = showModalForm(title, fields, reschedule ? "Save new time" : "Book appointment", values => {
+      if (reschedule) return request("/appointments/" + appointmentId + "/reschedule", {
+        method: "PATCH", body: { slotId: Number(values.slotId) }
+      });
+      return request("/appointments", { method: "POST", body: { patientId: Number(values.patientId), slotId: Number(values.slotId) } });
+    }, { success: reschedule ? "Appointment rescheduled." : "Appointment booked.", after: row => openAppointment(row.id) });
+
+    const [day, doctor, slot] = ["date", "doctorId", "slotId"].map(name => form.elements.namedItem(name));
+    let lastRequest = 0;
+    const refresh = async () => {
+      const subrequest = ++lastRequest;
+      slot.innerHTML = '<option value="">Choose a doctor and date</option>';
+      if (!day.value || !doctor.value) return;
+      slot.innerHTML = '<option value="">Loading available times…</option>';
+      try {
+        const rows = await request("/slots", { query: { doctorId: doctor.value, date: day.value } });
+        if (subrequest !== lastRequest) return;
+        const now = localNow();
+        const standard = rows.filter(row => row.active && row.available && !row.reserved && String(row.startsAt).slice(0, 16) > now.slice(0, 16));
+        slot.innerHTML = selectOptions(standard, standard.length ? "Choose a time" : "No standard slots are available", "",
+          row => String(row.startsAt).slice(11, 16) + "–" + String(row.endsAt).slice(11, 16));
+      } catch (error) {
+        if (subrequest === lastRequest) {
+          slot.innerHTML = '<option value="">Availability unavailable</option>';
+          modalError(error);
+        }
+      }
+    };
+    day.addEventListener("change", refresh);
+    doctor.addEventListener("change", refresh);
+    await refresh();
+  } catch (error) {
+    if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
+  }
+}
+
+function localNow() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: state.timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  return hospitalDay() + "T" + parts.hour + ":" + parts.minute + ":" + parts.second;
+}
+
+function checkbox(name, label, checked) {
+  return `<label class="check-label"><input type="checkbox" name="${h(name)}"${checked ? " checked" : ""}> ${h(label)}</label>`;
+}
+
+const recordForms = {
+  patient: {
+    path: "/patients",
+    fields: row => inputField("name", "Full name", "text", row.name, true, 'maxlength="100"') +
+      inputField("email", "Email", "email", row.email, true, 'maxlength="254"') +
+      inputField("phone", "Phone", "tel", row.phone, true, 'maxlength="40"') +
+      inputField("birthDate", "Date of birth", "date", row.birthDate, true, `max="${h(hospitalDay())}"`)
+  },
+  doctor: {
+    path: "/doctors",
+    fields: (row, departments, department) => inputField("name", "Name", "text", row.name, true, 'maxlength="100"') +
+      inputField("email", "Email", "email", row.email, true, 'maxlength="254"') +
+      inputField("specialty", "Specialty", "text", row.specialty, true, 'maxlength="100"') +
+      (department ? inputField("departmentId", "Department", "text", department.name, false, "readonly") :
+        selectField("departmentId", "Department", selectOptions(departments, "Choose a department", row.departmentId), true)) +
+      checkbox("obstetric", "Eligible for obstetric coverage", row.obstetric)
+  },
+  department: {
+    path: "/departments",
+    fields: row => inputField("name", "Department name", "text", row.name, true, 'maxlength="100"')
+  }
+};
+
+async function editRecord(type, id, departmentId) {
+  const title = (id ? "Edit " : "Add ") + type;
+  const options = recordForms[type];
+  const intent = beginDialog(title);
+  try {
+    const [row, departments] = await Promise.all([
+      id ? request(options.path + "/" + id) : Promise.resolve({}),
+      type === "doctor" ? request("/departments") : Promise.resolve([])
+    ]);
+    if (!activeDialog(intent)) return;
+    const department = departmentId ? departments.find(item => item.active && same(item.id, departmentId)) : null;
+    if (departmentId && !department) throw new Error("Choose an active department.");
+    const departmentOptions = departments.filter(item => item.active || same(item.id, row.departmentId));
+    const fields = options.fields(row, departmentOptions, department);
+    showModalForm(title, fields, id ? "Save changes" : "Create " + type, async values => {
+      for (const key of ["email", "phone"]) if (values[key] === "") values[key] = null;
+      if (department) values.departmentId = department.id;
+      else if (values.departmentId) values.departmentId = Number(values.departmentId);
+      if (type === "doctor") values.obstetric = Boolean(values.obstetric);
+      const saved = await request(options.path + (id ? "/" + id : ""), { method: id ? "PUT" : "POST", body: values });
+      if (department) state.reopenDepartmentId = department.id;
+      return saved;
+    }, { secondary: id && row.active ? action("Deactivate", "delete-record", type + ":" + id, "danger") : "" });
+  } catch (error) {
+    if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
+  }
+}
+
+function morning(date, time) { return date + "T" + time; }
+
+async function openAvailability(isShift) {
+  const title = isShift ? "Add on-call shift" : "Add availability slot";
+  const intent = beginDialog(title);
+  try {
+    const doctors = activeOnly(await request("/doctors")).filter(row => !isShift || row.obstetric);
+    if (!activeDialog(intent)) return;
+    const date = (isShift ? state.roster.date : state.slots.date) || hospitalDay();
+    const fields = selectField("doctorId", "Doctor", selectOptions(doctors, "Choose a doctor", isShift ? "" : state.slots.doctorId), true) +
+      inputField("startsAt", "Starts", "datetime-local", morning(date, isShift ? "00:00" : "09:00"), true) +
+      inputField("endsAt", "Ends", "datetime-local", morning(date, isShift ? "08:00" : "09:30"), true);
+    showModalForm(title, fields, "Add " + (isShift ? "shift" : "slot"), values => {
+      if (values.startsAt >= values.endsAt) throw new Error("The end time must be after the start time.");
+      return request(isShift ? "/on-call" : "/slots", { method: "POST",
+        body: { doctorId: Number(values.doctorId), startsAt: values.startsAt, endsAt: values.endsAt } });
+    }, { success: isShift ? "On-call shift added." : "Availability slot added." });
+  } catch (error) {
+    if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
+  }
+}
+
+async function openPatientAssignment(emergency) {
+  const title = emergency ? "Record emergency visit" : "Add to waitlist";
+  const intent = beginDialog(title);
+  try {
+    const [patients, doctors] = await Promise.all([
+      request("/patients"), emergency ? Promise.resolve([]) : request("/doctors")
+    ]);
+    if (!activeDialog(intent)) return;
+    const fields = selectField("patientId", "Patient", selectOptions(activeOnly(patients), "Choose a patient", "",
+      patient => patient.name + (patient.email ? " · " + patient.email : "")), true) +
+      (emergency ? "" : selectField("doctorId", "Doctor", selectOptions(activeOnly(doctors), "Choose a doctor"), true));
+    const options = emergency ? {
+      intro: '<p class="hint hint-urgent">For labor or heavy bleeding, go directly to the hospital emergency department or call an ambulance.</p>',
+      success: "Emergency visit recorded.", after: row => openAppointment(row.id)
+    } : { success: "Patient added to waitlist." };
+    showModalForm(title, fields, emergency ? "Record visit" : "Add patient", values => request(emergency ? "/emergency" : "/waitlist", {
+      method: "POST", body: { patientId: Number(values.patientId), ...(emergency ? {} : { doctorId: Number(values.doctorId) }) }
+    }), options);
+  } catch (error) {
+    if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
+  }
+}
+
+const attendance = {
+  showed: ["Mark showed", "Record that the patient attended this appointment?", "SHOWED", "Attendance recorded."],
+  "no-show": ["Mark no-show", "Record that the patient missed this appointment?", "NO_SHOW", "Appointment marked no-show."],
+  "cancel-visit": ["Cancel appointment", "Cancel this appointment and release the slot to the waitlist?", "CANCELLED", "Appointment cancelled."]
+};
+
+function updateAttendance(name, id) {
+  const [label, prompt, status, success] = attendance[name];
+  confirmAction(label, prompt, label, () => request("/appointments/" + id + "/status", {
+    method: "PATCH", body: { status }
+  }), success, status !== "SHOWED");
+}
+
+async function runAction(name, id, button) {
+  if (attendance[name]) return updateAttendance(name, id);
+  switch (name) {
+    case "reload": return showRoute();
+    case "close": return modal.close();
+    case "today":
+      state.appointment = { date: hospitalDay(), doctorId: "", status: "", risk: "", q: "", page: 0 };
+      location.hash = "appointments";
+      return;
+    case "clear-appointments":
+      state.appointment = { date: "", doctorId: "", status: "", risk: "", q: "", page: 0 };
+      return showRoute();
+    case "page":
+      state.appointment.page = Number(id);
+      return showRoute();
+    case "appointment": return openAppointment(id);
+    case "book": return openBooking();
+    case "reschedule": return openBooking(id);
+    case "explanation": return getExplanation(id, button);
+    case "audit": return openAudit(id);
+    case "edit-patient": return editRecord("patient", id);
+    case "edit-doctor": return editRecord("doctor", id);
+    case "add-department-doctor": return editRecord("doctor", "", id);
+    case "edit-department": return editRecord("department", id);
+    case "delete-record": {
+      const [type, rowId] = id.split(":");
+      return confirmAction("Deactivate " + type, "Deactivate this " + type + "?", "Deactivate", () =>
+        request(recordForms[type].path + "/" + rowId, { method: "DELETE" }), "Record deactivated.");
+    }
+    case "add-slot": return openAvailability(false);
+    case "add-shift": return openAvailability(true);
+    case "remove-slot": return confirmAction("Remove slot", "Remove this availability slot?", "Remove slot", () =>
+      request("/slots/" + id, { method: "DELETE" }), "Slot removed.");
+    case "remove-shift": return confirmAction("Remove shift", "Remove this on-call shift?", "Remove shift", () =>
+      request("/on-call/" + id, { method: "DELETE" }), "Shift removed.");
+    case "add-waitlist": return openPatientAssignment(false);
+    case "add-emergency": return openPatientAssignment(true);
+    case "accept-offer": return confirmAction("Accept waitlist offer", "Book the offered slot for this patient?", "Accept offer", () =>
+      request("/waitlist/" + id + "/accept", { method: "PATCH" }), "Waitlist appointment booked.", false);
+    case "decline-offer": return confirmAction("Decline waitlist offer", "Decline and release the offered slot?", "Decline offer", () =>
+      request("/waitlist/" + id + "/decline", { method: "PATCH" }), "Offer declined.");
+    case "retrain":
+      button.disabled = true;
+      await request("/analytics/retrain", { method: "POST" });
+      notify("Model training complete.");
+      return showRoute();
+    case "run-reminders": {
+      button.disabled = true;
+      const outcome = await request("/reminders/run", { method: "POST" });
+      notify(`Reminders sent ${outcome.sent}, failed ${outcome.failed}, skipped ${outcome.skipped}.`);
+      return showRoute();
+    }
+  }
+}
+
+window.addEventListener("hashchange", () => showRoute(true));
+byId("menu-toggle").addEventListener("click", () => setMenu(!byId("workspace").classList.contains("nav-open")));
+byId("logout").addEventListener("click", () => signOut());
+byId("choose-receptionist").addEventListener("click", () => {
+  showReceptionists(true);
+  byId("sign-in-title").focus();
+});
+byId("back-to-roles").addEventListener("click", () => {
+  showReceptionists(false);
+  byId("choose-receptionist").focus();
+});
+byId("close-modal").addEventListener("click", () => modal.close());
+modal.addEventListener("close", () => { if (!modal.open) dialogRequest++; });
+byId("login-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const values = fieldsFrom(event.currentTarget);
+  login(values.email, values.password);
+});
+
+document.addEventListener("click", async event => {
+  const demo = event.target.closest("[data-demo]");
+  if (demo && state.demo) return login(demo.dataset.demo + "@hospital.demo", "DemoPass123!");
+  const button = event.target.closest("[data-action]");
+  if (!button || button.disabled || !session) return;
+  try { await runAction(button.dataset.action, button.dataset.id, button); }
+  catch (error) { if (modal.open) modalError(error); else notify(error.message); }
+  finally { if (button.isConnected) button.disabled = false; }
+});
+
+content.addEventListener("submit", event => {
+  const form = event.target.closest(".filters");
+  if (!form) return;
+  event.preventDefault();
+  const values = fieldsFrom(form);
+  switch (form.id) {
+    case "appointment-filter": state.appointment = { ...values, page: 0 }; break;
+    case "patient-filter": state.patientSearch = values.q; break;
+    case "slot-filter": state.slots = values; break;
+    case "roster-filter": state.roster = values; break;
+    case "analytics-filter": state.analytics = values; break;
+  }
+  showRoute();
+});
+
+async function setup() {
+  try {
+    const options = await request("/auth/options", { quiet: true });
+    if (typeof options.timeZone === "string") {
+      new Intl.DateTimeFormat("en", { timeZone: options.timeZone });
+      state.timeZone = options.timeZone;
+    }
+    state.demo = options.demo === true;
+    state.demoMail = (options.demoMail ?? options.demo) === true;
+    byId("receptionist-list").replaceChildren(...(options.receptionists || []).map(person => {
+      const button = document.createElement("button");
+      button.className = "btn btn-quiet";
+      button.type = "button";
+      button.dataset.demo = person.account;
+      button.textContent = person.name;
+      return button;
+    }));
+    byId("demo-entry").hidden = !state.demo;
+  } catch (_) {
+    // Default settings allow manual sign-in if the options request is unavailable.
+  }
+  if (session?.token && roles[session.role]) openWorkspace();
+  else byId("sign-in").hidden = false;
+}
+
+setup();

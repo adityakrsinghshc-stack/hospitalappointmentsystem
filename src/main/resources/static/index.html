@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#14342d">
+  <title>Aarogya Sadan Hospital | Appointment System</title>
+  <link rel="stylesheet" href="/webjars/bootstrap/5.3.8/css/bootstrap.min.css">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/webjars/chartjs/4.5.1/dist/chart.umd.min.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to main content</a>
+  <main id="sign-in" class="sign-in" hidden>
+    <section class="sign-in-brand">
+      <a class="brand" href="/" aria-label="Aarogya Sadan Hospital home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Aarogya Sadan Hospital <small>Appointment System</small></span>
+      </a>
+      <div class="brand-heading">
+        <h1>Hospital appointment system</h1>
+        <p>One place for schedules, patient visits and follow-up.</p>
+      </div>
+      <div class="brand-band" aria-hidden="true"></div>
+      <p class="brand-footer">Aarogya Sadan Hospital · Staff workspace</p>
+    </section>
+    <section class="sign-in-form" aria-labelledby="sign-in-title">
+      <div class="login-card">
+        <h2 id="sign-in-title" tabindex="-1">Staff sign in</h2>
+        <p id="sign-in-description" class="muted">Use your hospital staff account.</p>
+        <form id="login-form">
+          <label for="email">Work email</label>
+          <input class="form-control" id="email" name="email" type="email" autocomplete="username" required placeholder="name@hospital.example">
+          <label for="password">Password</label>
+          <input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required>
+          <button type="submit" class="btn btn-primary btn-block">Sign in <span aria-hidden="true">→</span></button>
+        </form>
+        <div id="demo-entry" class="demo-entry" hidden>
+          <p id="demo-entry-description">Try a demo account</p>
+          <div id="role-options" class="button-group">
+            <button type="button" class="btn btn-quiet" data-demo="admin">Admin</button>
+            <button type="button" class="btn btn-quiet" id="choose-receptionist">Receptionist</button>
+            <button type="button" class="btn btn-quiet" data-demo="doctor">Doctor</button>
+          </div>
+          <div id="receptionist-options" hidden>
+            <p class="muted">Choose a receptionist to continue.</p>
+            <div id="receptionist-list" class="button-group"></div>
+            <button type="button" class="btn btn-quiet btn-sm" id="back-to-roles">Back to roles</button>
+          </div>
+        </div>
+        <p id="login-error" class="form-message" role="alert" hidden></p>
+      </div>
+    </section>
+  </main>
+  <div id="workspace" class="workspace" hidden>
+    <header class="topbar">
+      <button id="menu-toggle" class="btn btn-quiet menu-toggle" type="button" aria-controls="sidebar" aria-expanded="false">Menu</button>
+      <span id="breadcrumb">Overview</span>
+      <span id="work-date" class="topbar-date"></span>
+    </header>
+    <aside id="sidebar" class="sidebar">
+      <a class="brand" href="#overview" aria-label="Aarogya Sadan Hospital overview">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Aarogya Sadan Hospital <small>Appointment System</small></span>
+      </a>
+      <nav id="navigation" aria-label="Workspace"></nav>
+      <div class="sidebar-account">
+        <span id="initials" class="avatar" aria-hidden="true"></span>
+        <div class="account-name"><strong id="user-name"></strong><span id="user-role"></span></div>
+        <button id="logout" class="btn sign-out" type="button" aria-label="Sign out" title="Sign out">↪</button>
+      </div>
+    </aside>
+    <main id="content" class="content" tabindex="-1"></main>
+  </div>
+  <div id="toast" class="notification" role="status" hidden></div>
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div class="dialog-header">
+      <h2 id="modal-title"></h2>
+      <button id="close-modal" class="btn btn-quiet close-modal" type="button" aria-label="Close dialog">×</button>
+    </div>
+    <div id="modal-body" class="dialog-body"></div>
+  </dialog>
+</body>
+</html>

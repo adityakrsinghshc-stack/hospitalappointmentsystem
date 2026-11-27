@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: aarogya-sadan-hospital
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/auth/options
+    autoDeployTrigger: "off"
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: demo
+      - key: APP_SEED_DEMO
+        value: "true"
+      - key: APP_MAIL_MODE
+        value: demo
+      - key: APP_JWT_SECRET
+        generateValue: true
