@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    # Cloud example: jdbc:mariadb://database.example:3306/hospital_appointments?sslMode=verify-full
+    url: ${DB_URL}
+    driver-class-name: org.mariadb.jdbc.Driver
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+app:
+  mail:
+    mode: ${APP_MAIL_MODE:smtp}
