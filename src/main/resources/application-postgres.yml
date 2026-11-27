@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    # Neon example: jdbc:postgresql://ep-example.region.aws.neon.tech:5432/neondb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory
+    url: ${DB_URL}
+    driver-class-name: org.postgresql.Driver
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+app:
+  mail:
+    mode: ${APP_MAIL_MODE:smtp}
