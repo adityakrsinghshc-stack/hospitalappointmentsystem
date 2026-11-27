@@ -76,6 +76,10 @@ input[type="checkbox"] { accent-color: var(--green); }
 .login-card input { min-height: 48px; margin-bottom: 18px; }
 .login-card .btn-block { min-height: 47px; margin-top: 4px; justify-content: space-between; }
 .form-message { color: var(--red); background: var(--red-bg); border-radius: 8px; padding: 10px 12px; margin-bottom: 13px; font-size: .9rem; }
+.login-card > .form-notice { color: var(--green-dark); background: var(--green-light); border-radius: 8px; padding: 10px 12px; margin-bottom: 18px; font-size: .9rem; }
+#activation-form #new-password { margin-bottom: 5px; }
+.password-help { margin-bottom: 16px; font-size: .85rem; }
+#cancel-activation { margin-top: 12px; }
 .demo-entry { margin-top: 29px; padding-top: 20px; border-top: 1px solid var(--line); }
 .demo-entry > p { margin-bottom: 9px; font-weight: 650; font-size: .85rem; }
 #receptionist-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }

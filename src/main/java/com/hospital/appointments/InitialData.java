@@ -1,6 +1,7 @@
 package com.hospital.appointments;
 
 import jakarta.persistence.EntityManager;
+import jakarta.validation.Validator;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -19,6 +20,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -56,21 +58,27 @@ class InitialData implements ApplicationRunner {
     private final PasswordEncoder passwords;
     private final RiskService risk;
     private final Clock clock;
+    private final Validator validator;
     private final boolean demo;
     private final int reserveEvery;
     private final String adminEmail;
     private final String adminPassword;
 
     InitialData(EntityManager db, TransactionTemplate transactions, StaffAccounts users, PasswordEncoder passwords,
-                RiskService risk, Clock clock, @Value("${app.seed.demo}") boolean demo,
+                RiskService risk, Clock clock, Validator validator, Environment environment,
+                @Value("${app.seed.demo}") boolean demo,
                 @Value("${app.scheduling.emergency-reserve-every:4}") int reserveEvery,
                 @Value("${app.bootstrap.email}") String adminEmail, @Value("${app.bootstrap.password}") String adminPassword) {
+        if (demo && environment.matchesProfiles("private")) {
+            throw new IllegalStateException("The private profile requires APP_SEED_DEMO=false.");
+        }
         this.db = db;
         this.transactions = transactions;
         this.users = users;
         this.passwords = passwords;
         this.risk = risk;
         this.clock = clock;
+        this.validator = validator;
         this.demo = demo;
         this.reserveEvery = reserveEvery;
         this.adminEmail = adminEmail;
@@ -89,11 +97,17 @@ class InitialData implements ApplicationRunner {
                 }
                 seedDemoReceptionists();
                 seedDemoProfileAccounts();
+            } else if (users.existsByEmail(DEMO_ADMIN)) {
+                throw new IllegalStateException("Use a separate database for private accounts, without demo users.");
             } else if (users.count() == 0) {
                 if (adminEmail.isBlank() || adminPassword.isBlank()) {
                     throw new IllegalStateException("Set APP_BOOTSTRAP_EMAIL and APP_BOOTSTRAP_PASSWORD for the first admin.");
                 }
-                validatePassword(adminPassword);
+                if (!validator.validateValue(AuthController.Credentials.class, "email", adminEmail.trim()).isEmpty()
+                        || DEMO_ADMIN.equalsIgnoreCase(adminEmail.trim())) {
+                    throw new IllegalStateException("Set APP_BOOTSTRAP_EMAIL to your administrator's email.");
+                }
+                validatePersonalPassword(adminPassword);
                 saveAccount(users, passwords, adminEmail, "Hospital administrator", adminPassword, "ADMIN", null);
             }
         });
@@ -106,6 +120,13 @@ class InitialData implements ApplicationRunner {
     static void validatePassword(String password) {
         if (password.length() < 12 || password.getBytes(StandardCharsets.UTF_8).length > 72) {
             throw ApiProblem.bad("Use a password of at least 12 characters and at most 72 UTF-8 bytes.");
+        }
+    }
+
+    static void validatePersonalPassword(String password) {
+        validatePassword(password);
+        if (DEMO_PASSWORD.equals(password)) {
+            throw ApiProblem.bad("Choose a personal password different from the demo password.");
         }
     }
 

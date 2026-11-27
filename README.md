@@ -64,7 +64,30 @@ The hospital clock defaults to `Asia/Kolkata`. The demo schedules run relative t
 - **Doctors** use **My profile** for their specialty, department and assigned shifts. **My schedule** shows their availability, on-call shifts, assigned patients and appointment times for the selected date. Other demo doctors sign in as `rohan@hospital.demo`, `mira@hospital.demo`, `neha@hospital.demo`, or `vikram@hospital.demo`.
 - **Admins and receptionists** use **My profile** to see their own work shifts. Admins can use **Add staff shift** to assign a work shift to a staff account.
 
-Admins and receptionists can enable a patient's sign-in from the patient record. Admins can enable a doctor's sign-in from the doctor record. The person uses the email on that record and the password supplied during account setup.
+## Private member logins
+
+Start the application with the `private` profile for a single local server, or use the MySQL profile below. Keep `APP_SEED_DEMO=false` and use a separate database for private accounts.
+
+On the first launch, supply your administrator email and a unique administrator password of at least 12 characters. The application hashes the password when it creates the first admin. Set the JWT signing secret to a random value of at least 32 bytes and keep it private. The `private` profile stores records across restarts in `./data/private-hospital.mv.db`. Set `HOSPITAL_DATA_PATH` to keep the database under a different file path.
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = "private"
+$env:APP_SEED_DEMO = "false"
+$env:APP_BOOTSTRAP_EMAIL = Read-Host "Administrator email"
+$env:APP_BOOTSTRAP_PASSWORD = Read-Host "Choose administrator password" -MaskInput
+$env:APP_JWT_SECRET = Read-Host "JWT signing secret" -MaskInput
+$env:APP_BASE_URL = "http://localhost:8080"
+java -jar hospital-appointment-system.jar
+```
+
+Configure SMTP using the settings in **Email and Spring AI** before sending invitations. For an online deployment, set `APP_BASE_URL` to the site's HTTPS URL so invite recipients can reach the activation page.
+
+1. On **Patients**, an admin or receptionist can send a setup email to the address on the patient record.
+2. On **Doctors**, an admin can send a setup email to the address on the doctor record.
+3. On **Receptionists**, an admin can invite each receptionist by name and email.
+4. Each person opens their emailed, single-use setup link, chooses their own password, and signs in with their own email. They can open **My profile** or, as a doctor, **My schedule**.
+
+Resending a pending invitation replaces its previous link. Private mode accepts unique account emails and the password each recipient sets during activation. The browser-only Sites preview uses synthetic accounts for demonstration.
 
 ## Run with MySQL
 
@@ -83,6 +106,7 @@ $env:SPRING_PROFILES_ACTIVE = "mysql"
 $env:DB_URL = "jdbc:mysql://localhost:3306/hospital_appointments"
 $env:DB_USERNAME = "hospital_app"
 $env:DB_PASSWORD = "your-database-password"
+$env:APP_SEED_DEMO = "false"
 $env:APP_JWT_SECRET = "your-random-secret-of-at-least-32-UTF8-bytes"
 $env:APP_BOOTSTRAP_EMAIL = "admin@example.org"
 $env:APP_BOOTSTRAP_PASSWORD = "your-unique-admin-password"
@@ -91,7 +115,7 @@ java -jar hospital-appointment-system.jar
 
 Use your own administrator credentials and a unique JWT secret. For synthetic MySQL demonstrations, set `APP_SEED_DEMO=true` before starting against an empty database. That option installs the public demo credentials. Keep that database for demonstrations.
 
-Create additional staff accounts by sending an admin JWT to `POST /api/staff`. A doctor account requires the ID of an active doctor record. For example, a receptionist request body is `{"email":"reception@example.org","name":"Reception staff","password":"a-unique-password","role":"RECEPTIONIST"}`.
+Use the private invitation workflow to add member accounts to the MySQL deployment. Direct password setup remains available in the synthetic demo.
 
 ## Email and Spring AI
 

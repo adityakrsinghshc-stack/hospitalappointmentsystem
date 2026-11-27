@@ -77,7 +77,7 @@ class SecurityConfiguration {
                                 "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                                 + "font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/activate").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/auth/options").permitAll()
                         .requestMatchers("/reminders/respond/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/analytics/retrain", "/api/reminders/run").hasRole("ADMIN")

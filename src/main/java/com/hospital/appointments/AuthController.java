@@ -68,7 +68,7 @@ class AuthController {
         StaffAccount user = users.findByEmailAndEnabledTrue(request.email().trim().toLowerCase(Locale.ROOT)).orElse(null);
         boolean matching = request.password().getBytes(StandardCharsets.UTF_8).length <= 72
                 && passwords.matches(request.password(), user == null ? dummyHash : user.passwordHash);
-        if (user == null || !matching) {
+        if (user == null || !matching || (!demo && InitialData.DEMO_PASSWORD.equals(request.password()))) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Email or password is incorrect.");
         }
 

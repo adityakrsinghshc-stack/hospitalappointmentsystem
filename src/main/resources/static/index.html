@@ -29,12 +29,25 @@
       <div class="login-card">
         <h2 id="sign-in-title" tabindex="-1">Sign in</h2>
         <p id="sign-in-description" class="muted">Use your hospital account.</p>
+        <p id="sign-in-notice" class="form-notice" role="status" hidden></p>
         <form id="login-form">
           <label for="email">Email</label>
           <input class="form-control" id="email" name="email" type="email" autocomplete="username" required>
           <label for="password">Password</label>
           <input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required>
           <button type="submit" class="btn btn-primary btn-block">Sign in <span aria-hidden="true">→</span></button>
+        </form>
+        <form id="activation-form" hidden>
+          <label for="new-password">New password</label>
+          <input class="form-control" id="new-password" name="password" type="password" autocomplete="new-password"
+            aria-describedby="activation-password-help" minlength="12" maxlength="72" required>
+          <p id="activation-password-help" class="muted password-help">Use at least 12 characters.</p>
+          <label for="confirm-password">Confirm password</label>
+          <input class="form-control" id="confirm-password" name="confirmation" type="password" autocomplete="new-password"
+            minlength="12" maxlength="72" required>
+          <p id="activation-error" class="form-message" role="alert" hidden></p>
+          <button type="submit" class="btn btn-primary btn-block">Set password <span aria-hidden="true">→</span></button>
+          <button type="button" class="btn btn-quiet btn-sm" id="cancel-activation">Back to sign in</button>
         </form>
         <div id="demo-entry" class="demo-entry" hidden>
           <p id="demo-entry-description">Try a demo account</p>

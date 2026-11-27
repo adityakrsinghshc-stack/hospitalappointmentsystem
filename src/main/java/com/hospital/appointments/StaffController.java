@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.Locale;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -27,12 +28,15 @@ class StaffController {
     private final PasswordEncoder passwords;
     private final EntityManager db;
     private final Validator validator;
+    private final boolean demo;
 
-    StaffController(StaffAccounts users, PasswordEncoder passwords, EntityManager db, Validator validator) {
+    StaffController(StaffAccounts users, PasswordEncoder passwords, EntityManager db, Validator validator,
+                    @Value("${app.seed.demo}") boolean demo) {
         this.users = users;
         this.passwords = passwords;
         this.db = db;
         this.validator = validator;
+        this.demo = demo;
     }
 
     record NewStaff(@NotBlank @Email @Size(max = 254) String email,
@@ -48,6 +52,7 @@ class StaffController {
     @Transactional
     @ResponseStatus(HttpStatus.CREATED)
     StaffView provision(@Valid @RequestBody NewStaff request) {
+        requireDemoPasswordSetup();
         if (request.role().equals("DOCTOR")) {
             Doctor doctor = request.doctorId() == null ? null
                     : db.find(Doctor.class, request.doctorId(), LockModeType.PESSIMISTIC_WRITE);
@@ -66,6 +71,7 @@ class StaffController {
     @Transactional
     @ResponseStatus(HttpStatus.CREATED)
     StaffView provisionPatient(@PathVariable long id, @Valid @RequestBody AccountPassword request) {
+        requireDemoPasswordSetup();
         Patient patient = db.find(Patient.class, id, LockModeType.PESSIMISTIC_WRITE);
         if (patient == null) {
             throw ApiProblem.missing("Select an existing patient.");
@@ -84,6 +90,7 @@ class StaffController {
     @Transactional
     @ResponseStatus(HttpStatus.CREATED)
     StaffView provisionDoctor(@PathVariable long id, @Valid @RequestBody AccountPassword request) {
+        requireDemoPasswordSetup();
         Doctor doctor = db.find(Doctor.class, id, LockModeType.PESSIMISTIC_WRITE);
         if (doctor == null) {
             throw ApiProblem.missing("Select an existing doctor.");
@@ -98,6 +105,12 @@ class StaffController {
     private void verifyDoctorAccountAvailable(long doctorId) {
         if (users.existsByDoctorId(doctorId)) {
             throw ApiProblem.conflict("This doctor already has an account.");
+        }
+    }
+
+    private void requireDemoPasswordSetup() {
+        if (!demo) {
+            throw ApiProblem.forbidden("Send an invitation so the account owner can choose their password.");
         }
     }
 

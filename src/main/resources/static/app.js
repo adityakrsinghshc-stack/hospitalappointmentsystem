@@ -13,6 +13,7 @@ const routes = [
   ["Workspace", "waitlist", "Waitlist", "≡", ["ADMIN", "RECEPTIONIST"]],
   ["Workspace", "emergency", "Obstetric care", "✚", ["ADMIN", "RECEPTIONIST"]],
   ["Management", "doctors", "Doctors", "◉", ["ADMIN"]],
+  ["Management", "receptionists", "Receptionists", "▣", ["ADMIN"]],
   ["Management", "departments", "Departments", "▦", ["ADMIN", "RECEPTIONIST"]],
   ["Management", "slots", "Availability", "◷", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
   ["Management", "roster", "On-call roster", "◔", ["ADMIN"]],
@@ -21,6 +22,7 @@ const routes = [
 ];
 let session = null;
 try { session = JSON.parse(sessionStorage.getItem("harbor-session") || "null"); } catch (_) {}
+let setupToken = null;
 const state = {
   route: "",
   request: 0,
@@ -134,6 +136,7 @@ function showReceptionists(show) {
 
 function signOut(message) {
   session = null;
+  setupToken = null;
   sessionStorage.removeItem("harbor-session");
   state.request++;
   if (modal.open) modal.close();
@@ -149,17 +152,66 @@ function signOut(message) {
   byId("workspace").hidden = true;
   content.replaceChildren();
   byId("sign-in").hidden = false;
-  history.replaceState(null, "", location.pathname);
+  history.replaceState(null, "", location.pathname + location.search);
+  byId("sign-in-description").textContent = "Use your hospital account.";
+  byId("activation-form").hidden = true;
+  byId("activation-form").reset();
+  byId("demo-entry").hidden = !state.demo;
   byId("login-form").reset();
   showReceptionists(false);
+  setMessage(byId("sign-in-notice"), "");
+  setMessage(byId("activation-error"), "");
   setMessage(byId("login-error"), message);
   byId("email").focus();
+}
+
+function openSetupLink() {
+  if (!location.hash.startsWith("#setup=")) return false;
+  const token = new URLSearchParams(location.hash.slice(1)).get("setup");
+  signOut();
+  setupToken = token;
+  byId("sign-in-title").textContent = "Set your password";
+  byId("sign-in-description").textContent = "Choose a password for your hospital account.";
+  byId("login-form").hidden = true;
+  byId("demo-entry").hidden = true;
+  byId("activation-form").hidden = false;
+  byId("sign-in-title").focus();
+  return true;
+}
+
+async function activateAccount(form) {
+  const { password, confirmation } = fieldsFrom(form);
+  const message = byId("activation-error");
+  const token = setupToken;
+  const button = form.querySelector("[type=submit]");
+  if (button.disabled) return;
+  setMessage(message, "");
+  if (!token) return setMessage(message, "Open the setup link from your invitation email.");
+  if (password !== confirmation) return setMessage(message, "The passwords must match.");
+  if (password.length < 12 || new TextEncoder().encode(password).length > 72) {
+    return setMessage(message, "Use at least 12 characters and at most 72 UTF-8 bytes.");
+  }
+  button.disabled = true;
+  byId("cancel-activation").disabled = true;
+  try {
+    await request("/auth/activate", { method: "POST", body: { token, password }, quiet: true });
+    if (setupToken === token) {
+      signOut();
+      setMessage(byId("sign-in-notice"), "Your password is set. Sign in with your email and new password.");
+    }
+  } catch (error) {
+    if (setupToken === token) setMessage(message, error.message);
+  } finally {
+    button.disabled = false;
+    byId("cancel-activation").disabled = false;
+  }
 }
 
 async function login(email, password) {
   const form = byId("login-form");
   const buttons = [...document.querySelectorAll("#sign-in button")];
   buttons.forEach(button => { button.disabled = true; });
+  setMessage(byId("sign-in-notice"), "");
   setMessage(byId("login-error"), "");
   try {
     session = await request("/auth/login", { method: "POST", body: { email, password }, quiet: true });
@@ -469,7 +521,7 @@ async function loadPatients() {
     h(row.phone || "—"), h(row.birthDate ? dayLabel(row.birthDate) : "—"),
     h(row.visitCount ?? 0), h(row.noShowCount ?? 0), chip(row.active ? "Active" : "Inactive", row.active ? "low" : "neutral"),
     `<div class="button-group">${action("Edit", "edit-patient", row.id, "quiet", "btn-sm")}
-      ${row.active ? action("Enable account", "enable-patient-account", row.id, "quiet", "btn-sm") : ""}</div>`
+      ${row.active ? profileAccountAction("patient", row.id) : ""}</div>`
   ]);
   return heading("Patients", "Contact details and attendance history.", action("Add patient", "edit-patient", "", "primary")) +
     panel("Patient records", "", filter +
@@ -483,11 +535,19 @@ async function loadDoctors() {
     h(row.specialty || "—"), h(row.departmentName || "—"),
     row.obstetric ? chip("Obstetric", "low") : "—", chip(row.active ? "Active" : "Inactive", row.active ? "low" : "neutral"),
     `<div class="button-group">${action("Edit", "edit-doctor", row.id, "quiet", "btn-sm")}
-      ${row.active ? action("Enable account", "enable-doctor-account", row.id, "quiet", "btn-sm") : ""}</div>`
+      ${row.active ? profileAccountAction("doctor", row.id) : ""}</div>`
   ]);
   return heading("Doctors", "Maintain department assignments and obstetric coverage eligibility.",
     action("Add doctor", "edit-doctor", "", "primary")) +
     panel("Doctor directory", "", table(["Name", "Specialty", "Department", "Coverage", "Status", "Actions"], records));
+}
+
+async function loadReceptionists() {
+  const staffAccounts = await request("/profile/staff");
+  const rows = staffAccounts.filter(account => account.role === "RECEPTIONIST").map(account => [h(account.name)]);
+  const invite = state.demo ? "" : action("Invite receptionist", "invite-receptionist", "", "primary");
+  return heading("Receptionists", "", invite) +
+    panel("Receptionist accounts", "", table(["Name"], rows, "No receptionists have activated their accounts yet."));
 }
 
 async function loadDepartments() {
@@ -701,6 +761,7 @@ const pageLoaders = {
   appointments: loadAppointments,
   patients: loadPatients,
   doctors: loadDoctors,
+  receptionists: loadReceptionists,
   departments: loadDepartments,
   slots: loadSlots,
   waitlist: loadWaitlist,
@@ -955,15 +1016,42 @@ async function editRecord(type, id, departmentId) {
 
 function morning(date, time) { return date + "T" + time; }
 
+function profileAccountAction(type, id) {
+  const label = state.demo ? "Enable account" : "Send setup email";
+  return action(label, "enable-" + type + "-account", id, "quiet", "btn-sm");
+}
+
 function enableProfileAccount(type, id) {
-  const name = type === "patient" ? "patient" : "doctor";
+  if (!state.demo) return sendProfileInvitation(type, id);
   const password = inputField("password", "Initial password", "password", "", true,
     'autocomplete="new-password" minlength="12" maxlength="72"');
-  showModalForm("Enable " + name + " account", password, "Enable account", values =>
+  showModalForm("Enable " + type + " account", password, "Enable account", values =>
     request(recordForms[type].path + "/" + id + "/account", { method: "POST", body: { password: values.password } }), {
       intro: '<p class="muted">This account uses the email on the record. Set an initial password with at least 12 characters.</p>',
       success: "Profile account enabled."
     });
+}
+
+async function sendProfileInvitation(type, id) {
+  const title = "Set up " + type + " account";
+  const path = recordForms[type].path + "/" + id;
+  const intent = beginDialog(title);
+  try {
+    const row = await request(path);
+    if (!activeDialog(intent)) return;
+    if (!row.email) throw new Error("Add an email to this record before sending a setup link.");
+    confirmAction(title, "Send a password setup link to " + row.email + "?", "Send setup email", () =>
+      request(path + "/invitation", { method: "POST" }), "Setup email sent.", false);
+  } catch (error) {
+    if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
+  }
+}
+
+function inviteReceptionist() {
+  const fields = inputField("name", "Full name", "text", "", true, 'maxlength="100"') +
+    inputField("email", "Email", "email", "", true, 'maxlength="254"');
+  showModalForm("Invite receptionist", fields, "Send setup email", values =>
+    request("/staff/invitation", { method: "POST", body: values }), { success: "Setup email sent." });
 }
 
 async function openStaffShift() {
@@ -1068,6 +1156,7 @@ async function runAction(name, id, button) {
     case "edit-doctor": return editRecord("doctor", id);
     case "enable-patient-account": return enableProfileAccount("patient", id);
     case "enable-doctor-account": return enableProfileAccount("doctor", id);
+    case "invite-receptionist": return inviteReceptionist();
     case "add-department-doctor": return editRecord("doctor", "", id);
     case "edit-department": return editRecord("department", id);
     case "delete-record": {
@@ -1102,7 +1191,9 @@ async function runAction(name, id, button) {
   }
 }
 
-window.addEventListener("hashchange", () => showRoute(true));
+window.addEventListener("hashchange", () => {
+  if (!openSetupLink()) showRoute(true);
+});
 byId("menu-toggle").addEventListener("click", () => setMenu(!byId("workspace").classList.contains("nav-open")));
 byId("logout").addEventListener("click", () => signOut());
 byId("demo-patient").addEventListener("click", () => {
@@ -1123,6 +1214,11 @@ byId("login-form").addEventListener("submit", event => {
   const values = fieldsFrom(event.currentTarget);
   login(values.email, values.password);
 });
+byId("activation-form").addEventListener("submit", event => {
+  event.preventDefault();
+  activateAccount(event.currentTarget);
+});
+byId("cancel-activation").addEventListener("click", () => signOut());
 
 document.addEventListener("click", async event => {
   const demo = event.target.closest("[data-demo]");
@@ -1151,6 +1247,7 @@ content.addEventListener("submit", event => {
 });
 
 async function setup() {
+  openSetupLink();
   try {
     const options = await request("/auth/options", { quiet: true });
     if (typeof options.timeZone === "string") {
@@ -1169,10 +1266,11 @@ async function setup() {
       button.textContent = person.name;
       return button;
     }));
-    byId("demo-entry").hidden = !state.demo;
+    byId("demo-entry").hidden = !state.demo || setupToken !== null;
   } catch (_) {
     // Default settings allow manual sign-in if the options request is unavailable.
   }
+  if (setupToken !== null) return;
   if (session?.token && roles[session.role]) openWorkspace();
   else byId("sign-in").hidden = false;
 }
