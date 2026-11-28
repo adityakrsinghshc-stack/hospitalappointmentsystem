@@ -1,5 +1,6 @@
 package com.hospital.appointments;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.validation.Validator;
@@ -37,6 +38,7 @@ class AccountInvitationService {
     private final boolean demo;
     private final String mailMode;
     private final String baseUrl;
+    private final boolean staffLink;
     private final Duration lifetime;
 
     AccountInvitationService(StaffAccounts users, EntityManager db, Validator validator, PasswordEncoder passwords,
@@ -44,7 +46,15 @@ class AccountInvitationService {
                              @Value("${app.seed.demo}") boolean demo,
                              @Value("${app.mail.mode}") String mailMode,
                              @Value("${app.base-url}") String baseUrl,
-                             @Value("${app.accounts.invitation-lifetime:PT24H}") Duration lifetime) {
+                             @Value("${app.accounts.delivery:email}") String delivery,
+                             @Value("${app.accounts.invitation-lifetime:PT24H}") Duration emailLifetime,
+                             @Value("${app.accounts.staff-link-lifetime:PT30M}") Duration staffLinkLifetime) {
+        this.staffLink = switch (delivery) {
+            case "email" -> false;
+            case "staff-link" -> !demo;
+            default -> throw new IllegalArgumentException("Set app.accounts.delivery to email or staff-link.");
+        };
+        Duration lifetime = staffLink ? staffLinkLifetime : emailLifetime;
         if (lifetime.isNegative() || lifetime.isZero()) {
             throw new IllegalArgumentException("Account invitations require a positive lifetime.");
         }
@@ -60,7 +70,12 @@ class AccountInvitationService {
         this.lifetime = lifetime;
     }
 
-    record Invitation(String email, Instant expiresAt) {}
+    record Invitation(String email, Instant expiresAt,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) String setupUrl) {}
+
+    String setupDelivery() {
+        return staffLink ? "staff-link" : "email";
+    }
 
     @Transactional
     Invitation invitePatient(long id) {
@@ -113,7 +128,7 @@ class AccountInvitationService {
     }
 
     private Invitation issue(StaffAccount pending, String address, String name, String role, Long doctorId, Long patientId) {
-        if (!demo && !"smtp".equals(mailMode)) {
+        if (!staffLink && !demo && !"smtp".equals(mailMode)) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Account invitation email is not configured.");
         }
         String email = canonicalEmail(address);
@@ -143,8 +158,10 @@ class AccountInvitationService {
         account.setupDigest = digest(token);
         account.setupExpiresAt = clock.instant().plus(lifetime);
         users.saveAndFlush(account);
-        sendInvitation(account, setupUrl);
-        return new Invitation(email, account.setupExpiresAt);
+        if (!staffLink) {
+            sendInvitation(account, setupUrl);
+        }
+        return new Invitation(email, account.setupExpiresAt, staffLink ? setupUrl : null);
     }
 
     private void validateOwner(StaffAccount account, Patient patient, Doctor doctor) {

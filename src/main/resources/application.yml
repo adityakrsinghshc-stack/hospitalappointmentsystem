@@ -52,6 +52,9 @@ app:
     mode: ${APP_MAIL_MODE:demo}
     from: ${APP_MAIL_FROM:appointments@hospital.demo}
     coverage-recipient: ${APP_COVERAGE_RECIPIENT:}
+  accounts:
+    delivery: ${APP_ACCOUNT_SETUP_DELIVERY:email}
+    staff-link-lifetime: ${APP_ACCOUNT_STAFF_LINK_LIFETIME:PT30M}
   seed:
     demo: ${APP_SEED_DEMO:false}
   bootstrap:

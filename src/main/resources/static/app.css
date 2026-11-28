@@ -181,6 +181,7 @@ dialog::backdrop { background: #152c256f; }
 .close-modal { width: 32px; min-height: 32px; padding: 1px; font-size: 1.25rem; }
 .dialog-body { padding: 17px 18px; }
 .dialog-body .form-message { margin-top: 13px; }
+.setup-link-status { margin: 8px 0 0; font-size: .9rem; }
 .audit-list { margin: 0; list-style: none; padding: 0; }
 .audit-list li { padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .audit-list small { display: block; color: var(--muted); }

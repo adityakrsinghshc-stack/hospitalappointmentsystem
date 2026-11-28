@@ -38,6 +38,7 @@ const state = {
   demo: false,
   demoPatientEmail: "",
   demoMail: false,
+  setupDelivery: "email",
   toastTimer: null
 };
 let fieldNumber = 0;
@@ -545,7 +546,8 @@ async function loadDoctors() {
 async function loadReceptionists() {
   const staffAccounts = await request("/profile/staff");
   const rows = staffAccounts.filter(account => account.role === "RECEPTIONIST").map(account => [h(account.name)]);
-  const invite = state.demo ? "" : action("Invite receptionist", "invite-receptionist", "", "primary");
+  const label = state.setupDelivery === "staff-link" ? "Generate setup link" : "Invite receptionist";
+  const invite = state.demo ? "" : action(label, "invite-receptionist", "", "primary");
   return heading("Receptionists", "", invite) +
     panel("Receptionist accounts", "", table(["Name"], rows, "No receptionists have activated their accounts yet."));
 }
@@ -811,6 +813,10 @@ function showModalForm(title, fields, submitLabel, submit, options = {}) {
     setMessage(form.querySelector(".form-message"), "");
     try {
       const data = await submit(fieldsFrom(form), form);
+      if (options.result) {
+        if (modal.open && form.isConnected && session) options.result(data);
+        return;
+      }
       if (modal.open && form.isConnected) modal.close();
       notify(options.success || "Changes saved.");
       await showRoute();
@@ -1016,8 +1022,12 @@ async function editRecord(type, id, departmentId) {
 
 function morning(date, time) { return date + "T" + time; }
 
+function setupActionLabel() {
+  return state.setupDelivery === "staff-link" ? "Generate setup link" : "Send setup email";
+}
+
 function profileAccountAction(type, id) {
-  const label = state.demo ? "Enable account" : "Send setup email";
+  const label = state.demo ? "Enable account" : setupActionLabel();
   return action(label, "enable-" + type + "-account", id, "quiet", "btn-sm");
 }
 
@@ -1039,9 +1049,9 @@ async function sendProfileInvitation(type, id) {
   try {
     const row = await request(path);
     if (!activeDialog(intent)) return;
-    if (!row.email) throw new Error("Add an email to this record before sending a setup link.");
-    confirmAction(title, "Send a password setup link to " + row.email + "?", "Send setup email", () =>
-      request(path + "/invitation", { method: "POST" }), "Setup email sent.", false);
+    if (!row.email) throw new Error("Add an email to this record before setting up the account.");
+    const prompt = state.setupDelivery === "staff-link" ? "Generate a password setup link for " : "Send a password setup link to ";
+    showSetupForm(title, "", () => request(path + "/invitation", { method: "POST" }), `<p>${h(prompt + row.email + "?")}</p>`);
   } catch (error) {
     if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
   }
@@ -1050,8 +1060,41 @@ async function sendProfileInvitation(type, id) {
 function inviteReceptionist() {
   const fields = inputField("name", "Full name", "text", "", true, 'maxlength="100"') +
     inputField("email", "Email", "email", "", true, 'maxlength="254"');
-  showModalForm("Invite receptionist", fields, "Send setup email", values =>
-    request("/staff/invitation", { method: "POST", body: values }), { success: "Setup email sent." });
+  showSetupForm("Set up receptionist account", fields, values =>
+    request("/staff/invitation", { method: "POST", body: values }));
+}
+
+function showSetupForm(title, fields, submit, intro = "") {
+  const options = state.setupDelivery === "staff-link"
+    ? { result: showSetupResult } : { success: "Setup email sent." };
+  showModalForm(title, fields, setupActionLabel(), submit, { intro, ...options });
+}
+
+function showSetupResult(result) {
+  if (typeof result?.setupUrl !== "string" || !result.setupUrl) throw new Error("The server did not return a setup link.");
+  openDialog("One-time setup link", `<p>Confirm the member’s identity before sharing this link privately with <strong>${h(result.email)}</strong>.</p>
+    <p class="muted" id="setup-link-expiry">Expires ${h(dateTime(result.expiresAt))} (${h(state.timeZone)}). This link can be used once.</p>
+    <label for="created-setup-url">Setup link</label>
+    <input class="form-control" id="created-setup-url" type="text" spellcheck="false" autocomplete="off"
+      aria-describedby="setup-link-expiry" readonly>
+    <p class="muted setup-link-status" id="setup-link-status" role="status" hidden></p>
+    <div class="dialog-actions">${action("Close", "close")}
+      <button class="btn btn-primary" id="copy-setup-link" type="button">Copy setup link</button></div>`);
+  const field = byId("created-setup-url");
+  field.value = result.setupUrl;
+  field.focus();
+  byId("copy-setup-link").addEventListener("click", async () => {
+    const status = byId("setup-link-status");
+    try {
+      await navigator.clipboard.writeText(field.value);
+      if (field.isConnected && modal.open) setMessage(status, "Setup link copied.");
+    } catch (_) {
+      if (!field.isConnected || !modal.open) return;
+      field.focus();
+      field.select();
+      setMessage(status, "Link selected. Use your device’s copy command.");
+    }
+  });
 }
 
 async function openStaffShift() {
@@ -1208,7 +1251,15 @@ byId("back-to-roles").addEventListener("click", () => {
   byId("choose-receptionist").focus();
 });
 byId("close-modal").addEventListener("click", () => modal.close());
-modal.addEventListener("close", () => { if (!modal.open) dialogRequest++; });
+modal.addEventListener("close", () => {
+  if (modal.open) return;
+  dialogRequest++;
+  const setupLinkField = byId("created-setup-url");
+  if (setupLinkField) {
+    setupLinkField.value = "";
+    dialogBody.replaceChildren();
+  }
+});
 byId("login-form").addEventListener("submit", event => {
   event.preventDefault();
   const values = fieldsFrom(event.currentTarget);
@@ -1255,6 +1306,7 @@ async function setup() {
       state.timeZone = options.timeZone;
     }
     state.demo = options.demo === true;
+    state.setupDelivery = options.setupDelivery === "staff-link" ? "staff-link" : "email";
     state.demoPatientEmail = state.demo && typeof options.demoPatientEmail === "string" ? options.demoPatientEmail : "";
     byId("demo-patient").hidden = !state.demoPatientEmail;
     state.demoMail = (options.demoMail ?? options.demo) === true;

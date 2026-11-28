@@ -5,7 +5,9 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,28 +33,29 @@ class AccountInvitationController {
 
     @PostMapping("/patients/{id}/invitation")
     @PreAuthorize("hasAnyRole('ADMIN','RECEPTIONIST')")
-    @ResponseStatus(HttpStatus.CREATED)
-    AccountInvitationService.Invitation invitePatient(@PathVariable long id) {
-        return invitations.invitePatient(id);
+    ResponseEntity<AccountInvitationService.Invitation> invitePatient(@PathVariable long id) {
+        return created(invitations.invitePatient(id));
     }
 
     @PostMapping("/doctors/{id}/invitation")
     @PreAuthorize("hasRole('ADMIN')")
-    @ResponseStatus(HttpStatus.CREATED)
-    AccountInvitationService.Invitation inviteDoctor(@PathVariable long id) {
-        return invitations.inviteDoctor(id);
+    ResponseEntity<AccountInvitationService.Invitation> inviteDoctor(@PathVariable long id) {
+        return created(invitations.inviteDoctor(id));
     }
 
     @PostMapping("/staff/invitation")
     @PreAuthorize("hasRole('ADMIN')")
-    @ResponseStatus(HttpStatus.CREATED)
-    AccountInvitationService.Invitation inviteReceptionist(@Valid @RequestBody ReceptionistInput input) {
-        return invitations.inviteReceptionist(input.email(), input.name());
+    ResponseEntity<AccountInvitationService.Invitation> inviteReceptionist(@Valid @RequestBody ReceptionistInput input) {
+        return created(invitations.inviteReceptionist(input.email(), input.name()));
     }
 
     @PostMapping("/auth/activate")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void activate(@Valid @RequestBody Activation input) {
         invitations.activate(input.token(), input.password());
+    }
+
+    private static ResponseEntity<AccountInvitationService.Invitation> created(AccountInvitationService.Invitation invitation) {
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(invitation);
     }
 }

@@ -80,14 +80,14 @@ $env:APP_BASE_URL = "http://localhost:8080"
 java -jar hospital-appointment-system.jar
 ```
 
-Configure SMTP using the settings in **Email and Spring AI** before sending invitations. For an online deployment, set `APP_BASE_URL` to the site's HTTPS URL so invite recipients can reach the activation page.
+Set `APP_ACCOUNT_SETUP_DELIVERY=staff-link` to issue private setup links from the dashboard. Email delivery is the default and uses the SMTP settings in **Email and Spring AI**. For an online deployment, set `APP_BASE_URL` to the site's HTTPS URL so new members can reach the activation page.
 
-1. On **Patients**, an admin or receptionist can send a setup email to the address on the patient record.
-2. On **Doctors**, an admin can send a setup email to the address on the doctor record.
+1. On **Patients**, an admin or receptionist can issue a setup invitation for the patient record.
+2. On **Doctors**, an admin can issue a setup invitation for the doctor record.
 3. On **Receptionists**, an admin can invite each receptionist by name and email.
-4. Each person opens their emailed, single-use setup link, chooses their own password, and signs in with their own email. They can open **My profile** or, as a doctor, **My schedule**.
+4. With staff links, verify the recipient's identity and share the link privately. Each person opens their single-use setup link, chooses their own password, and signs in with their own email. They can open **My profile** or, as a doctor, **My schedule**.
 
-Resending a pending invitation replaces its previous link. Private mode accepts unique account emails and the password each recipient sets during activation. The browser-only Sites preview uses synthetic accounts for demonstration.
+A staff link expires after 30 minutes by default. `APP_ACCOUNT_STAFF_LINK_LIFETIME` accepts a duration such as `PT20M`. Generating a fresh invitation replaces the previous link. Staff verify the member's identity when handing over a link. Private mode accepts unique account emails and the password each recipient sets during activation. The browser-only Sites preview uses synthetic accounts for demonstration.
 
 ## Run with MySQL
 

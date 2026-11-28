@@ -35,9 +35,11 @@ class AuthController {
     private final Duration lifetime;
     private final boolean demo;
     private final boolean demoMail;
+    private final String setupDelivery;
     private final String dummyHash;
 
     AuthController(StaffAccounts users, PasswordEncoder passwords, JwtEncoder tokens, Clock clock,
+                   AccountInvitationService invitations,
                    @Value("${app.jwt.lifetime}") Duration lifetime,
                    @Value("${app.seed.demo}") boolean demo,
                    @Value("${app.mail.mode}") String mailMode) {
@@ -48,19 +50,20 @@ class AuthController {
         this.lifetime = lifetime;
         this.demo = demo;
         this.demoMail = "demo".equals(mailMode);
+        this.setupDelivery = invitations.setupDelivery();
         this.dummyHash = passwords.encode("placeholder-for-unknown-account");
     }
 
     record Credentials(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 72) String password) {}
     record SignIn(String token, String email, String name, String role, Long doctorId, Long patientId) {}
     record Options(boolean demo, boolean demoMail, String timeZone,
-                   List<InitialData.DemoReceptionist> receptionists, String demoPatientEmail) {}
+                   List<InitialData.DemoReceptionist> receptionists, String demoPatientEmail, String setupDelivery) {}
 
     @GetMapping("/options")
     Options options() {
         return new Options(demo, demoMail, clock.getZone().getId(),
                 demo ? InitialData.DEMO_RECEPTIONISTS : List.of(),
-                demo ? InitialData.DEMO_PATIENT_EMAIL : null);
+                demo ? InitialData.DEMO_PATIENT_EMAIL : null, setupDelivery);
     }
 
     @PostMapping("/login")
