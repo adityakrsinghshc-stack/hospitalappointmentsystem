@@ -345,7 +345,7 @@ async function showRoute(focus = false) {
   state.route = route[1];
   renderNav();
   byId("breadcrumb").textContent = route[2];
-  document.title = route[2] + " | Aarogya Sadan Hospital";
+  document.title = route[2] + " | Hospital Appointment prediction";
   setMenu(false);
   destroyCharts();
   content.setAttribute("aria-busy", "true");

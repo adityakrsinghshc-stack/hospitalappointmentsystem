@@ -1,4 +1,4 @@
-# Aarogya Sadan Hospital Appointment System
+# Hospital Appointment prediction
 
 Staff can manage appointments, see no-show risk, send reminders, and route urgent obstetric visits to the on-call doctor. Patients and staff each have their own profile. The app serves its dashboard and REST API from the same Spring Boot process.
 

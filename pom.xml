@@ -11,7 +11,7 @@
     <groupId>com.hospital</groupId>
     <artifactId>hospital-appointment-system</artifactId>
     <version>1.0.0</version>
-    <name>Smart Hospital Appointment System</name>
+    <name>Hospital Appointment prediction</name>
     <properties>
         <java.version>17</java.version>
         <postgresql.version>42.7.15</postgresql.version>
