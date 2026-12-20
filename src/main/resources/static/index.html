@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#14342d">
   <title>Hospital Appointment prediction</title>
   <link rel="stylesheet" href="/webjars/bootstrap/5.3.8/css/bootstrap.min.css">
-  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/app.css?v=analytics2">
   <script src="/webjars/chartjs/4.5.1/dist/chart.umd.min.js" defer></script>
-  <script src="/app.js" defer></script>
+  <script src="/app.js?v=department5" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#content">Skip to main content</a>
@@ -30,6 +30,7 @@
         <h2 id="sign-in-title" tabindex="-1">Sign in</h2>
         <p id="sign-in-description" class="muted">Use your hospital account.</p>
         <p id="sign-in-notice" class="form-notice" role="status" hidden></p>
+        <aside class="urgent-help"><strong>Emergency care for pregnant women</strong><p>In an emergency, call local emergency services immediately. This website cannot dispatch help.</p><a href="tel:112">Call 112 in India</a></aside>
         <form id="login-form">
           <label for="email">Email</label>
           <input class="form-control" id="email" name="email" type="email" autocomplete="username" required>
@@ -55,7 +56,7 @@
             <button type="button" class="btn btn-quiet" data-demo="admin">Admin</button>
             <button type="button" class="btn btn-quiet" id="choose-receptionist">Receptionist</button>
             <button type="button" class="btn btn-quiet" data-demo="doctor">Doctor</button>
-            <button type="button" class="btn btn-quiet" id="demo-patient" hidden>Patient</button>
+            <button type="button" class="btn btn-quiet" id="demo-patient" hidden>Sample patient</button>
           </div>
           <div id="receptionist-options" hidden>
             <p class="muted">Choose a receptionist to continue.</p>

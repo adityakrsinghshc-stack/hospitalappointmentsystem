@@ -1,0 +1,15 @@
+services:
+  hospital:
+    build: .
+    ports:
+      - "127.0.0.1:8080:10000"
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      API_DOCS_ENABLED: "true"
+      APP_SMS_ENABLED: "false"
+      APP_MAIL_MODE: demo
+      DEMO_DATABASE_URL: "jdbc:h2:file:/app/data/demo;MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE"
+    volumes:
+      - demo-data:/app/data
+volumes:
+  demo-data:

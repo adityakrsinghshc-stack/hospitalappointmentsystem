@@ -47,7 +47,8 @@ public class AnalyticsController {
         LocalDate today = LocalDate.now(clock);
         LocalDate defaultEnd = to == null ? today : to;
         LocalDate start = from == null ? defaultEnd.minusDays(29) : from;
-        LocalDate end = to == null ? today : to;
+        LocalDate end = to == null ? today.plusDays(30) : to;
+        if (from == null && to == null) start = today.minusDays(29);
         if (start.isAfter(end)) {
             throw ApiProblem.bad("The start date must be on or before the end date.");
         }
@@ -83,8 +84,65 @@ public class AnalyticsController {
                 weekday.entrySet().stream().map(entry -> entry.getValue()
                         .series(entry.getKey().getDisplayName(TextStyle.SHORT, Locale.ENGLISH))).toList(),
                 trend.entrySet().stream().map(entry -> entry.getValue().series(entry.getKey().toString())).toList(),
-                risk.metrics(), scheduling.coverageGaps(now, now.plusHours(24)));
+                risk.metrics(), scheduling.coverageGaps(now, now.plusHours(24)), activity(start, end));
     }
+
+    private Activity activity(LocalDate start, LocalDate end) {
+        List<Object[]> rows = entities.createQuery("""
+                select a.scheduledAt, a.status, a.emergency, d.name, dep.name, count(a)
+                from Appointment a join a.doctor d join d.department dep
+                where a.scheduledAt >= :start and a.scheduledAt < :end
+                group by a.scheduledAt, a.status, a.emergency, d.name, dep.name
+                """, Object[].class)
+                .setParameter("start", start.atStartOfDay())
+                .setParameter("end", end.plusDays(1).atStartOfDay()).getResultList();
+        ActivityCounts totals = new ActivityCounts();
+        Map<String, ActivityCounts> days = new TreeMap<>();
+        Map<String, ActivityCounts> doctors = new TreeMap<>();
+        Map<String, ActivityCounts> departments = new TreeMap<>();
+        for (Object[] row : rows) {
+            String day = ((LocalDateTime) row[0]).toLocalDate().toString();
+            AppointmentStatus status = (AppointmentStatus) row[1];
+            boolean emergency = Boolean.TRUE.equals(row[2]);
+            long count = ((Number) row[5]).longValue();
+            totals.accept(status, emergency, count);
+            days.computeIfAbsent(day, ignored -> new ActivityCounts()).accept(status, emergency, count);
+            doctors.computeIfAbsent((String) row[3], ignored -> new ActivityCounts()).accept(status, emergency, count);
+            departments.computeIfAbsent((String) row[4], ignored -> new ActivityCounts()).accept(status, emergency, count);
+        }
+        long waitlistRequests = entities.createQuery("""
+                select count(w) from WaitlistEntry w where w.createdAt >= :start and w.createdAt < :end
+                """, Long.class).setParameter("start", start.atStartOfDay())
+                .setParameter("end", end.plusDays(1).atStartOfDay()).getSingleResult();
+        return new Activity(totals.point("Total"), waitlistRequests, activityPoints(days),
+                activityPoints(doctors), activityPoints(departments));
+    }
+
+    private static List<ActivityPoint> activityPoints(Map<String, ActivityCounts> groups) {
+        return groups.entrySet().stream().map(entry -> entry.getValue().point(entry.getKey())).toList();
+    }
+
+    private static final class ActivityCounts {
+        long booked, showed, noShows, cancelled, emergencies;
+        void accept(AppointmentStatus status, boolean emergency, long count) {
+            switch (status) {
+                case BOOKED -> booked += count;
+                case SHOWED -> showed += count;
+                case NO_SHOW -> noShows += count;
+                case CANCELLED -> cancelled += count;
+            }
+            if (emergency) emergencies += count;
+        }
+        ActivityPoint point(String label) {
+            return new ActivityPoint(label, booked + showed + noShows + cancelled, booked, showed,
+                    noShows, cancelled, emergencies);
+        }
+    }
+
+    public record ActivityPoint(String label, long total, long booked, long showed, long noShows,
+                                long cancelled, long emergencies) {}
+    public record Activity(ActivityPoint totals, long waitlistRequests, List<ActivityPoint> byDay,
+                           List<ActivityPoint> byDoctor, List<ActivityPoint> byDepartment) {}
 
     @PostMapping("/analytics/retrain")
     public RiskService.ModelMetrics retrain() {
@@ -175,7 +233,8 @@ public class AnalyticsController {
 
     public record Dashboard(LocalDate from, LocalDate to, Today today, List<Series> byDoctor,
                             List<Series> byDepartment, List<Series> byWeekday, List<Series> trend,
-                            RiskService.ModelMetrics model, List<SchedulingService.CoverageGap> coverageGaps) {}
+                            RiskService.ModelMetrics model, List<SchedulingService.CoverageGap> coverageGaps,
+                            Activity activity) {}
 
     public record Series(String label, int showed, int noShows, Double noShowRate, Double predictedNoShowRate,
                          int predictionCount, Double observedNoShowRateAmongPredictions) {}

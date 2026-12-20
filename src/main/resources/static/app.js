@@ -6,13 +6,18 @@ const modal = byId("modal");
 const roles = { ADMIN: "Administrator", RECEPTIONIST: "Receptionist", DOCTOR: "Doctor", PATIENT: "Patient" };
 const routes = [
   ["Workspace", "overview", "Overview", "⌂", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
+  ["Workspace", "my-visits", "My appointments", "▤", ["PATIENT"]],
   ["Workspace", "profile", "My profile", "◎", ["ADMIN", "RECEPTIONIST", "DOCTOR", "PATIENT"]],
+  ["Workspace", "find", "Find a doctor", "⊕", ["PATIENT"]],
+  ["Workspace", "myqueue", "My waitlist", "≡", ["PATIENT"]],
+  ["Workspace", "records", "My health records", "▤", ["PATIENT"]],
+  ["Workspace", "doctor-queue", "Waitlist requests", "≡", ["DOCTOR"]],
   ["Workspace", "schedule", "My schedule", "☷", ["DOCTOR"]],
   ["Workspace", "appointments", "Appointments", "▤", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
   ["Workspace", "patients", "Patients", "◇", ["ADMIN", "RECEPTIONIST"]],
   ["Workspace", "waitlist", "Waitlist", "≡", ["ADMIN", "RECEPTIONIST"]],
-  ["Workspace", "emergency", "Obstetric care", "✚", ["ADMIN", "RECEPTIONIST"]],
-  ["Management", "doctors", "Doctors", "◉", ["ADMIN"]],
+  ["Workspace", "emergency", "Pregnancy emergency", "✚", ["ADMIN", "RECEPTIONIST"]],
+  ["Management", "doctors", "Doctors", "◉", ["ADMIN", "RECEPTIONIST"]],
   ["Management", "receptionists", "Receptionists", "▣", ["ADMIN"]],
   ["Management", "departments", "Departments", "▦", ["ADMIN", "RECEPTIONIST"]],
   ["Management", "slots", "Availability", "◷", ["ADMIN", "RECEPTIONIST", "DOCTOR"]],
@@ -97,10 +102,11 @@ async function request(path, options = {}) {
   for (const [key, value] of Object.entries(query || {})) {
     if (value != null && value !== "") url.searchParams.set(key, value);
   }
-  const headers = { Accept: "application/json" };
+  const headers = { Accept: options.binary ? "*/*" : "application/json" };
   if (session?.token) headers.Authorization = "Bearer " + session.token;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (response.ok && options.binary) return response.blob();
   if (response.status === 204) return null;
   const type = response.headers.get("content-type") || "";
   const data = type.includes("json") ? await response.json() : await response.text();
@@ -136,6 +142,8 @@ function showReceptionists(show) {
 }
 
 function signOut(message) {
+  directory=[]; summaries=[]; openTimes=[]; finding={q:"",date:"",move:""};
+  state.savedVisit=null;
   session = null;
   setupToken = null;
   sessionStorage.removeItem("harbor-session");
@@ -215,9 +223,12 @@ async function login(email, password) {
   setMessage(byId("sign-in-notice"), "");
   setMessage(byId("login-error"), "");
   try {
-    session = await request("/auth/login", { method: "POST", body: { email, password }, quiet: true });
+    const signedIn = await request("/auth/login", { method: "POST", body: { email, password }, quiet: true });
+    if (signedIn.passwordChangeRequired) { form.reset(); firstMemberPassword(email, password); return; }
+    session = signedIn;
     sessionStorage.setItem("harbor-session", JSON.stringify(session));
     form.reset();
+    if(session.role==="PATIENT") history.replaceState(null,"","#my-visits");
     openWorkspace();
   } catch (error) {
     setMessage(byId("login-error"), error.message);
@@ -226,10 +237,35 @@ async function login(email, password) {
   }
 }
 
+function firstMemberPassword(email, temporaryPassword) {
+  openDialog("Set your personal password", `<form id="first-password-form">
+    <p>Choose a private password to finish signing in.</p><div class="form-grid">
+    ${inputField("password", "New password", "password", "", true, 'autocomplete="new-password" minlength="12" maxlength="72"')}
+    ${inputField("confirm", "Confirm password", "password", "", true, 'autocomplete="new-password" minlength="12" maxlength="72"')}
+    </div><p class="form-message" role="alert" hidden></p><div class="dialog-actions">
+    <button class="btn btn-primary" type="submit">Set password</button></div></form>`);
+  const form = byId("first-password-form");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const values = fieldsFrom(form);
+    const message = form.querySelector(".form-message");
+    if (values.password !== values.confirm) { setMessage(message, "Passwords do not match."); return; }
+    const button = form.querySelector("[type=submit]");
+    button.disabled = true;
+    try {
+      await request("/auth/first-password", { method: "POST", quiet: true,
+        body: { email, currentPassword: temporaryPassword, newPassword: values.password } });
+      modal.close();
+      setMessage(byId("sign-in-notice"), "Password set. Sign in with your new password.");
+    } catch (error) { setMessage(message, error.message); }
+    finally { button.disabled = false; }
+  });
+}
+
 function openWorkspace() {
   byId("sign-in").hidden = true;
   byId("workspace").hidden = false;
-  byId("workspace-home").href = session.role === "PATIENT" ? "#profile" : "#overview";
+  byId("workspace-home").href = session.role === "PATIENT" ? "#my-visits" : "#overview";
   const user = session.name || session.email;
   byId("user-name").textContent = user;
   byId("user-role").textContent = roles[session.role] || session.role;
@@ -333,7 +369,7 @@ function setMenu(open) {
 
 async function showRoute(focus = false) {
   if (!session) return;
-  const defaultRoute = session.role === "PATIENT" ? "profile" : "overview";
+  const defaultRoute = session.role === "PATIENT" ? "my-visits" : "overview";
   const requestedRoute = location.hash.slice(1);
   const destination = requestedRoute || defaultRoute;
   const route = routes.find(item => item[1] === destination && item[4].includes(session.role))
@@ -343,6 +379,7 @@ async function showRoute(focus = false) {
   }
   const requestId = ++state.request;
   state.route = route[1];
+  if(state.route!=="find") finding.move="";
   renderNav();
   byId("breadcrumb").textContent = route[2];
   document.title = route[2] + " | Hospital Appointment prediction";
@@ -407,7 +444,8 @@ async function loadOverview() {
   ];
   return heading("Appointment overview",
     "Today, " + dayLabel(today), staff() ? action("Book appointment", "book", "", "primary") : "") +
-    stats(todayStats) +
+    (staff() ? link("Emergency care for pregnant women", "emergency", "primary") : "") + stats(todayStats) +
+    (session.role==="DOCTOR" ? panel("Waitlist requests","Patients awaiting a time","",link("Review requests ("+(await request(carePath+"doctor-queue")).length+")","doctor-queue","primary")) : "") +
     panel("Today's appointments", "Open a visit to review its risk and status.", appointmentsTable(page.content),
       session.role === "DOCTOR" ? link("My schedule", "schedule", "quiet", "btn-sm")
         : action("Full schedule", "today", "", "quiet", "btn-sm")) +
@@ -418,11 +456,48 @@ async function loadOverview() {
 
 function shiftTable(shifts, empty) {
   const labels = { WORK: "Work shift", STAFF: "Work shift", ON_CALL: "On call" };
-  return table(["Shift", "Starts", "Ends"], shifts.map(shift => [
-    h(labels[shift.type] || statusName(shift.type)),
+  return table([shifts.some(s => s.doctorName) ? "Doctor" : "Shift", "Starts", "Ends"], shifts.map(shift => [
+    h(shift.doctorName || labels[shift.type] || statusName(shift.type)),
     h(dateTime(shift.startsAt)),
     h(dateTime(shift.endsAt))
   ]), empty);
+}
+
+function patientVisits(profile) {
+  const now=localNow();
+  const visits=[...(profile.appointments || [])].sort((a,b)=>a.scheduledAt.localeCompare(b.scheduledAt)||a.id-b.id);
+  const active=row=>row.status==="BOOKED" && (row.endsAt||row.scheduledAt)>now;
+  const upcoming=visits.filter(active);
+  const history=visits.filter(r=>!active(r)).reverse();
+  function card(row) {
+    const future=row.status==="BOOKED" && row.scheduledAt>now;
+    const label=row.status==="BOOKED" ?
+      (future ? (row.confirmed?"Confirmed":"Booked") : active(row)?"In progress":"Attendance pending") :
+      row.status==="SHOWED"?"Attended":statusName(row.status);
+    const actions=future&&!row.emergency?
+      (row.confirmed?"":action("Confirm","respond","confirm:"+row.id,"primary","btn-sm"))+
+      action("Reschedule","move",row.id,"quiet","btn-sm")+action("Cancel","respond","cancel:"+row.id,"quiet","btn-sm"):"";
+    return `<article class="my-visit" data-visit="${h(row.id)}">
+      <div><strong>${h(dateTime(row.scheduledAt))}</strong><small>Appointment #${h(row.id)}</small></div>
+      <div><strong>${h(row.doctorName)}</strong><small>${h([row.departmentName,row.room].filter(Boolean).join(" · "))}</small></div>
+      <div>${chip(label,row.status==="CANCELLED"||row.status==="NO_SHOW"?"high":active(row)?"low":"neutral")}${row.emergency?chip("Emergency","high"):""}</div>
+      <div class="button-group">${actions}${action("Visit slip","slip",row.id,"quiet","btn-sm")}</div>
+    </article>`;
+  }
+  return panel("Upcoming appointments ("+upcoming.length+")","Times in "+(profile.timeZone||state.timeZone),
+    upcoming.length?upcoming.map(card).join(""):'<p class="empty">No upcoming appointments for this account. '+link("Find a doctor","find","quiet","btn-sm")+'</p>')+
+    panel("Appointment history ("+history.length+")","Past and cancelled visits, newest first",
+      history.length?history.map(card).join(""):'<p class="empty">No past or cancelled appointments for this account.</p>');
+}
+
+async function loadPatientDashboard() {
+  const profile=await request("/profile");
+  const saved=state.savedVisit;
+  const found=saved && profile.appointments.some(v=>String(v.id)===String(saved));
+  return heading("My appointments",profile.name+" · "+profile.email,
+     action("Refresh","reload")+link("Book appointment","find","primary"))+
+     (saved?`<p class="hint" role="status">${found?"Saved appointment #"+h(saved)+" for "+h(profile.email)+".":"Appointment #"+h(saved)+" was submitted. Refresh before booking again."}</p>`:"")+
+     patientVisits(profile)+link("My health records","records")+link("My waitlist","myqueue");
 }
 
 async function loadProfile() {
@@ -434,7 +509,8 @@ async function loadProfile() {
     ["Role", h(roles[profile.role] || profile.role)]
   ];
   if (profile.role === "PATIENT") {
-    rows.push(["Phone", h(details.phone || "—")],
+    rows.push(["Gender", h(details.gender || "—")], ["Blood group (self-reported)", h(details.bloodGroup || "—")],
+      ["Address", h(details.address || "—")], ["Phone", h(details.phone || "—")],
       ["Date of birth", h(details.birthDate ? dayLabel(details.birthDate) : "—")]);
   }
   if (profile.role === "DOCTOR") {
@@ -443,22 +519,10 @@ async function loadProfile() {
   const identity = panel("Account details", "", `<div class="panel-pad profile-details">${detailPairs(rows)}</div>`);
   const timeZone = profile.timeZone || state.timeZone;
   if (profile.role === "PATIENT") {
-    const now = localNow();
-    const isUpcoming = row => row.status === "BOOKED" && row.scheduledAt >= now;
-    const appointments = profile.appointments || [];
-    const columns = ["Doctor", "Appointment time", "Status"];
-    const visitRows = visits => visits.map(row => [
-      `<strong>${h(row.doctorName)}</strong><small>${h(row.departmentName)}</small>`,
-      h(dateTime(row.scheduledAt)),
-      statusChip(row.status)
-    ]);
-    return heading("My profile", "") + identity +
-      panel("Upcoming appointments", "Times shown in " + timeZone,
-        table(columns, visitRows(appointments.filter(isUpcoming)), "No upcoming appointments.")) +
-      panel("Appointment history", "", table(columns, visitRows(appointments.filter(row => !isUpcoming(row)).reverse()),
-        "No previous appointments."));
+    return heading("My profile",profile.email,link("My appointments","my-visits","primary")+action("Edit personal details","personal")) +
+      patientVisits(profile) + identity + '<aside class="urgent-help"><strong>Emergency care for pregnant women</strong><p>In an emergency, call local emergency services immediately. This website cannot dispatch help.</p><a href="tel:112">Call 112 in India</a></aside>';
   }
-  const scheduleLink = profile.role === "DOCTOR" ? link("My schedule", "schedule", "primary") : "";
+  const scheduleLink = profile.role === "DOCTOR" ? action("Edit doctor profile","bio")+link("My schedule", "schedule", "primary") : "";
   const assignShift = admin() ? action("Add staff shift", "add-staff-shift", "", "quiet", "btn-sm") : "";
   return heading("My profile", "", scheduleLink) +
     `<div class="cols profile-layout">${identity}${panel("My shifts", "Times shown in " + timeZone,
@@ -476,7 +540,8 @@ async function loadMySchedule() {
     h(dateTime(row.scheduledAt)),
     row.emergency ? chip("Emergency", "high") : "Routine",
     statusChip(row.status),
-    action("Details", "appointment", row.id, "quiet", "btn-sm")
+    action("Details", "appointment", row.id, "quiet", "btn-sm") +
+      (row.status==="SHOWED"?action("Visit record","notes",row.id):"")
   ]);
   const slots = (schedule.availability || []).map(row => [
     h(dateTime(row.startsAt)),
@@ -504,7 +569,7 @@ async function loadAppointments() {
     ${inputField("date", "Date", "date", state.appointment.date)}
     ${staff() ? selectField("doctorId", "Doctor", selectOptions(doctors, "All doctors", state.appointment.doctorId)) : ""}
     ${selectField("status", "Status", selectOptions(["BOOKED", "SHOWED", "NO_SHOW", "CANCELLED"].map(id => ({ id, name: statusName(id) })), "All statuses", state.appointment.status))}
-    ${selectField("risk", "Risk", selectOptions(["LOW", "MEDIUM", "HIGH"].map(id => ({ id, name: statusName(id) })), "All levels", state.appointment.risk))}
+    ${selectField("risk", "Risk", selectOptions(["LOW", "MEDIUM", "HIGH", "EMERGENCY"].map(id => ({ id, name: statusName(id) })), "All levels", state.appointment.risk))}
     <button class="btn btn-primary" type="submit">Apply</button>
     ${action("Clear", "clear-appointments")}</form>`;
   return heading("Appointments", "Search, filter and review scheduled visits.", staff() ? action("Book appointment", "book", "", "primary") : "") +
@@ -535,8 +600,8 @@ async function loadDoctors() {
     `<strong>${h(row.name)}</strong><small>${h(row.email || "—")}</small>`,
     h(row.specialty || "—"), h(row.departmentName || "—"),
     row.obstetric ? chip("Obstetric", "low") : "—", chip(row.active ? "Active" : "Inactive", row.active ? "low" : "neutral"),
-    `<div class="button-group">${action("Edit", "edit-doctor", row.id, "quiet", "btn-sm")}
-      ${row.active ? profileAccountAction("doctor", row.id) : ""}</div>`
+    `<div class="button-group">${admin() ? action("Edit", "edit-doctor", row.id, "quiet", "btn-sm") : ""}
+      ${admin() && row.active ? profileAccountAction("doctor", row.id) : ""}</div>`
   ]);
   return heading("Doctors", "Maintain department assignments and obstetric coverage eligibility.",
     action("Add doctor", "edit-doctor", "", "primary")) +
@@ -576,7 +641,7 @@ async function loadDepartments() {
     return record;
   });
   const columns = canManageDepartments ? ["Department", "Status", "Actions"] : ["Department", "Status"];
-  return heading("Departments", "", canManageDepartments ? action("Add department", "edit-department", "", "primary") : "") +
+  return heading("Departments", "", staff() ? action("Add department", "edit-department", "", "primary") : "") +
     panel("Department list", "Open a department to view or add doctors.", table(columns, records));
 }
 
@@ -635,19 +700,42 @@ async function loadRoster() {
     ]), "No on-call shifts are scheduled for this date."));
 }
 
+let emergencyPage = 0;
 async function loadEmergency() {
-  const date = hospitalDay();
-  const [appointments, shifts] = await Promise.all([
-    request("/appointments", { query: { date, risk: "EMERGENCY" } }), request("/on-call", { query: { date } })
+  const status = await request("/emergency/status");
+  const date = status.now.slice(0,10);
+  const [appointments, shifts, gaps, slots] = await Promise.all([
+    request("/appointments", { query: { date, risk: "EMERGENCY", page: emergencyPage } }),
+    ...["/on-call", "/on-call/gaps", "/slots"].map(path => request(path, {query:{date}}))
   ]);
-  return heading("Obstetric care", "Priority scheduling for pregnant patients.",
-    action("Record emergency visit", "add-emergency", "", "primary")) +
-    '<p class="hint hint-urgent">For labor or heavy bleeding, go directly to the hospital emergency department or call an ambulance.</p>' +
-    panel("Today's emergency visits", "Reserved slots are used first. Overflow goes to the on-call doctor.",
-      appointmentsTable(appointments.content)) +
-    panel("Today's on-call doctors", "", table(["Doctor", "Starts", "Ends"], shifts.map(row => [
-      `<strong>${h(row.doctorName)}</strong>`, h(dateTime(row.startsAt)), h(dateTime(row.endsAt))
-    ]), "The roster has no shifts for today."));
+  const current = shifts.filter(s => s.startsAt <= status.now && s.endsAt > status.now);
+  const reserved = slots.filter(s => s.active && s.reserved);
+  const upcoming = reserved.filter(s => s.available);
+  const controls = action("Refresh", "reload") + (current.length ?
+    action("Record emergency visit", "add-emergency", "", "primary") : "");
+  return heading("Emergency care for pregnant women", "Roster as of " + dateTime(status.now) + " · " + state.timeZone, controls) +
+    (state.demo ? '<p class="hint hint-urgent">Demo only. Recording a visit does not contact a doctor or dispatch an ambulance.</p>' : "") +
+    (current.length ? panel("On call now", "Use a protected slot first. If none qualifies, the visit goes directly to the on-call doctor as overflow.",
+      shiftTable(current, "")) : '<p role="alert" class="hint hint-urgent">No obstetric doctor is on call. Contact the emergency department immediately. Do not wait for a booking.</p>') +
+    stats([["On call now",current.length],["Future slots open / reserved today",upcoming.length+" / "+reserved.length],["Emergency records today",appointments.totalElements]]) +
+    panel("Today's emergency visits", "Overflow visits do not need a free appointment slot.",
+      appointmentsTable(appointments.content) + pager(appointments).replaceAll('data-action="page"', 'data-action="emergency-page"')) +
+    panel("24-hour coverage", "Today's obstetric roster",
+      (gaps.length ? gapList(gaps) : '<p class="panel-pad">All hours covered today.</p>') + shiftTable(shifts,"No shifts today."),
+      admin() ? link("Manage roster","roster") : "") +
+    panel("Protected appointments", "1 in " + status.interval + " obstetric slots reserved. Routine bookings cannot use these slots.",
+      table(["Doctor","Starts","Ends","Status"],reserved.map(s => [h(s.doctorName),h(dateTime(s.startsAt)),h(dateTime(s.endsAt)),
+      s.endsAt <= status.now ? "Ended" : s.startsAt <= status.now ? "Started" : s.available ? "Open" : "Unavailable"]), "No protected slots today."));
+}
+
+async function exportReport(id) {
+  const [format,from,to] = id.split(":");
+  const file = await request("/analytics/report/"+format, {query:{from,to}, binary:true});
+  const anchor = document.createElement("a");
+  anchor.href = URL.createObjectURL(file);
+  anchor.download = "attendance-"+from+"-"+to+"."+format;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
 }
 
 function ratesTable(rows, label) {
@@ -708,6 +796,37 @@ function mountAnalyticsCharts(data) {
   }));
 }
 
+function activityBars(rows, key, label) {
+  if (!rows.length) return '<p class="empty">No appointments in this period. Try a wider date range.</p>';
+  const maximum = Math.max(1, ...rows.map(row => Number(row[key]) || 0));
+  return `<div class="activity-bars" aria-label="${h(label)}">${rows.map(row => {
+    const value = Number(row[key]) || 0;
+    return `<div class="activity-bar"><span>${h(row.label)}</span>
+      <progress value="${value}" max="${maximum}" aria-label="${h(row.label)}: ${value}"></progress>
+      <strong>${value}</strong></div>`;
+  }).join("")}</div>`;
+}
+
+function activityPanel(activity) {
+  if (!activity) return "";
+  const totals = activity.totals;
+  const status = [
+    { label: "Booked", total: totals.booked }, { label: "Attended", total: totals.showed },
+    { label: "No-show", total: totals.noShows }, { label: "Cancelled", total: totals.cancelled }
+  ];
+  const days = activity.byDay.map(row => ({ ...row, label: dayLabel(row.label) }));
+  const departments = [...activity.byDepartment].sort((a, b) => b.total - a.total);
+  const doctors = [...activity.byDoctor].sort((a, b) => b.total - a.total);
+  return stats([["Total appointments", totals.total], ["Booked", totals.booked],
+    ["Attended", totals.showed], ["No-shows", totals.noShows], ["Cancelled", totals.cancelled],
+    ["Waitlist requests", activity.waitlistRequests], ["Emergency appointments", totals.emergencies]]) +
+    '<div class="cols">' +
+    panel("Appointment status", "All appointments scheduled in the reporting period.", activityBars(status, "total", "Appointments by status")) +
+    panel("Appointments by department", "Scheduled visits, including cancellations.", activityBars(departments, "total", "Appointments by department")) +
+    panel("Daily appointment volume", "Days with scheduled appointments in the selected period.", activityBars(days, "total", "Daily appointments")) +
+    panel("Appointments by doctor", "Scheduled visits, including cancellations.", activityBars(doctors, "total", "Appointments by doctor")) + '</div>';
+}
+
 async function loadAnalytics() {
   const data = await request("/analytics", { query: state.analytics });
   const dateFilter = `<form class="filters" id="analytics-filter">
@@ -719,9 +838,12 @@ async function loadAnalytics() {
     h(row.predictionCount)
   ]);
   return {
-    html: heading("Analytics", "Compare no-show predictions with recorded outcomes." +
+    html: heading("Analytics", "Monitor appointments, waitlist requests and recorded outcomes." +
       (state.demo ? " Demo results use synthetic appointments." : "")) +
-      panel("Reporting period", "", dateFilter) +
+      panel("Reporting period", "", dateFilter,
+        action("Download PDF","export","pdf:"+data.from+":"+data.to) +
+        action("Download Excel","export","xlsx:"+data.from+":"+data.to)) +
+      activityPanel(data.activity) +
       '<div class="cols">' +
       panel("Predicted vs. actual", "Daily no-show rate among visits with predictions",
         chartArea("trend-chart", "Line chart of predicted and actual daily no-show rates", !data.trend.some(row => row.predictionCount > 0)) +
@@ -750,7 +872,7 @@ async function loadReminders() {
   const details = mail.map(row => `<details><summary><strong>${h(row.subject)}</strong> · ${h(row.recipient)}
     <span class="text-small">${h(dateTime(row.sentAt))}</span></summary><p class="detail-area">${h(row.text)}</p>
     <div class="button-group">${emailResponseLink("Open confirmation", row.confirmUrl)}${emailResponseLink("Open cancellation", row.cancelUrl)}</div></details>`);
-  return heading("Reminders", "Manage emails for tomorrow’s appointments.", action("Run reminder job", "run-reminders", "", "primary")) +
+  return heading("Reminders", state.doctorMailLive?"Doctor booking emails enabled. Sample addresses stay in preview.":"Doctor email preview only. Start with Gmail to enable delivery.", action("Run reminder job", "run-reminders", "", "primary")) +
     panel("Reminder schedule", "", '<div class="panel-pad"><p class="mb-0">The default schedule runs daily at 09:00 hospital time. The job skips emails already delivered for the current booking.</p></div>') +
     (state.demoMail ? panel("Demo outbox", "Captured email from the local demonstration transport.",
       details.length ? `<div class="panel-pad mail-list">${details.join("")}</div>` : '<p class="empty">No emails have been captured yet.</p>') : "");
@@ -758,7 +880,10 @@ async function loadReminders() {
 
 const pageLoaders = {
   overview: loadOverview,
+  "my-visits": loadPatientDashboard,
   profile: loadProfile,
+  find: findDoctor, myqueue: myQueue, records: myRecords,
+  "doctor-queue": doctorQueue,
   schedule: loadMySchedule,
   appointments: loadAppointments,
   patients: loadPatients,
@@ -819,7 +944,7 @@ function showModalForm(title, fields, submitLabel, submit, options = {}) {
       }
       if (modal.open && form.isConnected) modal.close();
       notify(options.success || "Changes saved.");
-      await showRoute();
+      if (!options.redirect) await showRoute();
       if (options.after && session) await options.after(data);
     } catch (error) {
       if (form.isConnected && modal.open) modalError(error);
@@ -868,7 +993,7 @@ async function openAppointment(id) {
     ]) + (row.emergency ? "" : `<h3 class="h6">Risk factors</h3><p class="detail-area">${h(row.riskDetails || "No risk factors recorded.")}</p>
       <div class="button-group">${action("Explain score", "explanation", id, "quiet", "btn-sm")}</div>
       <div id="risk-explanation" class="detail-area mt-2" aria-live="polite"></div>`) +
-      `<div class="dialog-actions">${action("Audit history", "audit", id)}${actions}</div>`);
+      `<div class="dialog-actions">${action("Audit history", "audit", id)}${actions}${session.role==="DOCTOR"&&row.status==="SHOWED"?action("Visit record","notes",id,"primary"):""}</div>`);
   } catch (error) {
     if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
   }
@@ -981,6 +1106,8 @@ const recordForms = {
     path: "/doctors",
     fields: (row, departments, department) => inputField("name", "Name", "text", row.name, true, 'maxlength="100"') +
       inputField("email", "Email", "email", row.email, true, 'maxlength="254"') +
+      (admin() ? inputField("birthDate","Date of birth (admin only)","date",row.birthDate || "") +
+        inputField("phone","Phone (admin only)","tel",row.phone || "",false,'maxlength="40"') : "") +
       inputField("specialty", "Specialty", "text", row.specialty, true, 'maxlength="100"') +
       (department ? inputField("departmentId", "Department", "text", department.name, false, "readonly") :
         selectField("departmentId", "Department", selectOptions(departments, "Choose a department", row.departmentId), true)) +
@@ -1005,8 +1132,22 @@ async function editRecord(type, id, departmentId) {
     const department = departmentId ? departments.find(item => item.active && same(item.id, departmentId)) : null;
     if (departmentId && !department) throw new Error("Choose an active department.");
     const departmentOptions = departments.filter(item => item.active || same(item.id, row.departmentId));
-    const fields = options.fields(row, departmentOptions, department);
-    showModalForm(title, fields, id ? "Save changes" : "Create " + type, async values => {
+    const newMember = (type === "patient" || type === "doctor") && !id;
+    const passwordField = newMember ? inputField("password", "Temporary " + type + " password", "password", "", true,
+      'autocomplete="new-password" minlength="12" maxlength="72"') +
+      '<div class="button-group"><button class="btn btn-quiet" type="button" id="generate-member-password">Generate password</button>' +
+      '<button class="btn btn-quiet" type="button" id="show-member-password">Show password</button></div>' +
+      '<p class="text-small">The account owner must choose a new password at first sign-in.</p>' : "";
+    const departmentField = type === "doctor" && !id && !department && staff() ?
+      `<details class="chart-data"><summary>Add a new department</summary><div class="form-grid">
+        <div><label for="new-department-name">Department name</label>
+        <input class="form-control" id="new-department-name" maxlength="100"></div>
+        <button class="btn btn-quiet" type="button" id="create-department-inline">Create department</button>
+        <p class="form-message" id="department-message" role="status" hidden></p></div></details>` : "";
+    const fields = options.fields(row, departmentOptions, department) + departmentField + passwordField;
+    let createdPassword = "";
+    const form = showModalForm(title, fields, id ? "Save changes" : "Create " + type, async values => {
+      if (newMember) createdPassword = values.password;
       for (const key of ["email", "phone"]) if (values[key] === "") values[key] = null;
       if (department) values.departmentId = department.id;
       else if (values.departmentId) values.departmentId = Number(values.departmentId);
@@ -1014,10 +1155,59 @@ async function editRecord(type, id, departmentId) {
       const saved = await request(options.path + (id ? "/" + id : ""), { method: id ? "PUT" : "POST", body: values });
       if (department) state.reopenDepartmentId = department.id;
       return saved;
-    }, { secondary: id && row.active ? action("Deactivate", "delete-record", type + ":" + id, "danger") : "" });
+    }, { secondary: admin() && id && row.active ? action("Deactivate", "delete-record", type + ":" + id, "danger") : "",
+      after: newMember ? saved => showMemberCredentials(type, saved.email, createdPassword) : undefined });
+    const addDepartment = form.querySelector("#create-department-inline");
+    if (addDepartment) {
+      const name = form.querySelector("#new-department-name");
+      const message = form.querySelector("#department-message");
+      name.addEventListener("keydown", event => {
+        if (event.key === "Enter") { event.preventDefault(); addDepartment.click(); }
+      });
+      addDepartment.addEventListener("click", async () => {
+        if (!name.value.trim()) { setMessage(message, "Enter a department name."); return; }
+        addDepartment.disabled = true;
+        const submit = form.querySelector('[type="submit"]');
+        submit.disabled = true;
+        try {
+          const saved = await request("/departments", { method: "POST", body: { name: name.value.trim() } });
+          departmentOptions.push(saved);
+          const select = form.elements.namedItem("departmentId");
+          select.innerHTML = selectOptions(departmentOptions, "Choose a department", saved.id);
+          name.value = "";
+          setMessage(message, "Department created and selected.");
+        } catch (error) { setMessage(message, error.message); }
+        finally { addDepartment.disabled = false; submit.disabled = false; }
+      });
+    }
+    if (newMember) {
+      const password = form.elements.namedItem("password");
+      const generate = () => {
+        const bytes = crypto.getRandomValues(new Uint8Array(24));
+        password.value = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+      };
+      generate();
+      form.querySelector("#generate-member-password").addEventListener("click", generate);
+      const show = form.querySelector("#show-member-password");
+      show.addEventListener("click", () => {
+        password.type = password.type === "password" ? "text" : "password";
+        show.textContent = password.type === "password" ? "Show password" : "Hide password";
+      });
+    }
   } catch (error) {
     if (activeDialog(intent)) { dialogBody.replaceChildren(); modalError(error); }
   }
+}
+
+function showMemberCredentials(type, email, password) {
+  openDialog((type === "doctor" ? "Doctor" : "Patient") + " account created", `<p>Share these temporary sign-in details privately with the account owner. They must change the password on first sign-in.</p>
+    <div class="form-grid">
+    ${inputField("createdEmail", "Email", "text", "", false, "readonly")}
+    ${inputField("createdPassword", "Temporary password", "text", "", false, 'readonly autocomplete="off"')}
+    </div><div class="dialog-actions"><button type="button" class="btn btn-primary" id="finish-credentials">Done</button></div>`);
+  dialogBody.querySelector('[name="createdEmail"]').value = email;
+  dialogBody.querySelector('[name="createdPassword"]').value = password;
+  byId("finish-credentials").addEventListener("click", () => modal.close());
 }
 
 function morning(date, time) { return date + "T" + time; }
@@ -1175,9 +1365,234 @@ function updateAttendance(name, id) {
   }), success, status !== "SHOWED");
 }
 
+const carePath = "/profile/care/";
+let finding = {q:"", date:"", move:""};
+let directory = [], openTimes = [], summaries = [];
+
+function doctorDetails(d) {
+  return [d.qualifications,d.languages && "Languages: "+d.languages,d.room && "Room: "+d.room,d.introduction]
+    .filter(Boolean).map(s=>`<p>${h(s)}</p>`).join("");
+}
+
+async function findDoctor() {
+  const date = finding.date || hospitalDay();
+  const doctors = await request(carePath+"doctors");
+  if(state.route!=="find") return "";
+  directory=doctors;
+  const search = finding.q.trim().toLowerCase();
+  const cards = doctors.filter(d=>[d.name,d.department,d.specialty,d.languages].some(s=>s?.toLowerCase().includes(search)))
+    .map(d=>`<article class="clinician">
+      <div class="doc-monogram" aria-hidden="true">${h(d.name.replace(/^Dr\.?\s*/i,"").split(" ").map(n=>n[0]).join("").slice(0,2))}</div>
+      <div><small>${h(d.department)}</small><h2>${h(d.name)}</h2><p>${h(d.specialty)}</p>
+      ${doctorDetails(d)}</div>
+      <div class="button-group">${action("View times","times",d.id,"primary")}${finding.move?"":action("Join waitlist","queue","join:"+d.id)}</div>
+    </article>`).join("");
+  const form=`<form class="filters" id="care-filter">
+      ${inputField("q","Doctor, specialty, department or language","search",finding.q)}
+      ${inputField("date","Visit date","date",date,true,'min="'+hospitalDay()+'"')}
+      <button class="btn btn-primary">Search</button></form>`;
+  return heading(finding.move?"Reschedule visit":"Find a doctor","Choose a doctor to see available routine visits in "+state.timeZone+".",
+    finding.move?action("Keep current visit","stop-move"):link("My waitlist","myqueue")) +
+    (finding.move?'<p class="hint">Your current booking stays in place until you confirm another time.</p>':"")+
+    panel("Search availability","",form)+`<div class="doctor-grid">${cards||'<p class="empty">No matching doctors. Try a different search.</p>'}</div>`;
+}
+
+async function chooseTime(id,date) {
+  const doctor=directory.find(d=>String(d.id)===String(id));
+  if(!doctor) return;
+  const ticket=beginDialog(doctor.name);
+  const times=await request(carePath+"openings",{query:{doctorId:id,date}});
+  if(!activeDialog(ticket)) return;
+  openTimes=times;
+  finding.date=date;
+  const buttons=times.map(t=>action(dateTime(t.start)+" – "+t.end.slice(11,16),"choose-time",id+":"+t.id,"quiet")).join("");
+  openDialog(doctor.name,`<p>${h(doctor.department)} · ${h(doctor.specialty)}</p>
+    <form id="time-day" class="button-group">${inputField("date","Visit date","date",date,true,'min="'+hospitalDay()+'"')}
+    <button class="btn btn-primary">Check times</button></form>
+    <p class="muted mt-2">Times in ${h(state.timeZone)}</p><div class="time-list">${buttons||"No routine openings on this date. Try another day."}</div>
+    <div class="dialog-actions">${finding.move?"":action("Join waitlist","queue","join:"+id)}</div>`);
+  byId("time-day").onsubmit=e=>{
+    e.preventDefault();
+    chooseTime(id,fieldsFrom(e.currentTarget).date).catch(modalError);
+  };
+}
+
+async function doctorQueue() {
+  const date=state.queueDate || hospitalDay();
+  const [rows,slots]=await Promise.all([request(carePath+"doctor-queue"),request(carePath+"doctor-openings",{query:{date}})]);
+  state.pendingRequests=rows;
+  state.openTimes=slots;
+  const filter='<form class="filters schedule-filter" id="queue-filter">'+
+    inputField("date","Appointment date","date",date,true,'min="'+hospitalDay()+'"')+
+    '<button class="btn btn-primary" type="submit">Check availability</button></form>';
+  return heading("Waitlist requests","Confirm a time to book the visit in both dashboards.",link("My schedule","schedule"))+
+    panel("Availability",slots.length+" open slots on "+dayLabel(date)+" · "+state.timeZone,filter)+
+    panel("Pending requests",state.doctorMailLive?"Confirmation emails are queued after booking.":"Email preview only. Start with Gmail for delivery.",
+      table(["Patient","Requested","Held time","Assign appointment"],rows.map(w=>[
+        h(w.patient),h(dateTime(w.requested)),w.time?h(dateTime(w.time)):"—",
+        w.time?action("Confirm held time","approve",w.id,"primary"):
+          (slots.length?action("Choose slot","approve",w.id,"primary"):"")+action("New time","new-time",w.id)
+      ]),"No pending requests."));
+}
+
+async function approveTime(id,custom) {
+  const w=state.pendingRequests.find(row=>String(row.id)===String(id));
+  const date=state.queueDate || hospitalDay();
+  const options=w.time ? null : await request(carePath+"doctor-queue/"+w.id+"/choices",{query:{date}});
+  let hint="";
+  if(options && !custom && !options.openings.length) {
+    custom=true;
+    hint="No existing slot works for both of you. ";
+  }
+  if(custom) hint+=options.start ? "Suggested 30-minute time available for both of you. Review before booking." :
+    "No free half hour between 9 AM and 6 PM. Enter another time or choose another date.";
+  const fields=custom ? inputField("start","Starts","datetime-local",options.start?.slice(0,16)||"",true)+
+    inputField("end","Ends","datetime-local",options.end?.slice(0,16)||"",true) :
+    w.time ? "<p>"+h(dateTime(w.time))+"</p>" : selectField("slotId","Available time",
+      selectOptions(options.openings,"Choose a time","",s=>dateTime(s.start)+" – "+s.end.slice(11,16)),true);
+  return showModalForm("Confirm appointment",fields,"Confirm booking",values=>
+    request(carePath+"doctor-queue/"+w.id+"/confirm",{method:"POST",body:custom?values:{slotId:w.slotId||Number(values.slotId)}}),
+    {intro:"<p>Book for <strong>"+h(w.patient)+"</strong> · "+h(state.timeZone)+"</p><p>"+h(hint)+"</p>",
+     success:state.doctorMailLive?"Appointment confirmed. Patient notification queued.":"Appointment confirmed. Email in preview mode."});
+}
+
+async function myQueue() {
+  const rows=await request(carePath+"queue");
+  return heading("My waitlist","Your doctor can confirm a time directly. You can also accept an offer here. Confirmed visits appear in Upcoming appointments.",link("Find a doctor","find","primary"))+
+    panel("Requests and offers","",table(["Doctor","Status","Offered time","Actions"],rows.map(w=>[
+      h(w.doctor),chip(statusName(w.status)),w.time?h(dateTime(w.time)):"—",
+      (w.time?action("Accept","queue","accept:"+w.id,"primary"):"")+action(w.time?"Decline":"Leave","queue","leave:"+w.id)
+    ]),"You have no active requests."));
+}
+
+function recordText(r) {
+  const n=r.notes;
+  return `<article class="visit-note"><h3>${h(r.doctor)} · ${h(r.department)}</h3>
+    <p>Visit ${h(dateTime(r.visitTime))} · Published ${h(dateTime(r.published))}</p>
+    ${[["Visit summary",n.summary],["Prescription",n.prescription],["Test results",n.results],["Follow-up",n.followUp && dayLabel(n.followUp)]]
+    .filter(([,v])=>v).map(([k,v])=>`<h4>${k}</h4><p>${h(v)}</p>`).join("")}
+    ${state.demo?"<strong>Demo record only. Not valid for medical use.</strong>":""}</article>`;
+}
+
+async function myRecords() {
+  const rows=await request(carePath+"records");
+  if(state.route!=="records")return "";
+  summaries=rows;
+  const seen=new Set();
+  const cards=rows.map(r=>{
+    const previous=seen.has(r.visitId);
+    seen.add(r.visitId);
+    const body=recordText(r)+action("Print or save PDF","print-note",r.id);
+    return previous?`<details class="panel panel-pad"><summary>Superseded record · ${h(r.doctor)} · ${h(dateTime(r.visitTime))}</summary>${body}</details>`:
+      `<section class="panel panel-pad">${body}${r.notes.followUp?action("Book follow-up","follow",r.id,"primary"):""}</section>`;
+  });
+  return heading("My health records","Visit summaries, prescriptions, test results and follow-up dates.")+
+    (cards.join("")||panel("No records yet","",'<p class="panel-pad">Records appear here when your doctor publishes them after a visit.</p>'));
+}
+
+function noteField(name,label,value,max,required=false) {
+  return `<label class="note-field">${h(label)}<textarea name="${name}" class="form-control" rows="3" maxlength="${max}" ${required?"required":""}>${h(value||"")}</textarea></label>`;
+}
+
+async function careAction(name,id) {
+  const [key,value]=id.split(":");
+  switch(name) {
+    case "slip": {
+      const ticket=beginDialog("Appointment slip");
+      const p=await request("/profile");
+      if(!activeDialog(ticket)) return;
+      const r=p.appointments.find(v=>String(v.id)===id);
+      if(!r) return modalError(new Error("Appointment unavailable."));
+      openDialog("Appointment #"+id,detailPairs([
+        ["Patient",h(p.name)],["Doctor",h(r.doctorName)],["Department",h(r.departmentName)],
+        ["Room",h(r.room||"Check with reception")],["Time",h(dateTime(r.scheduledAt)+" · "+state.timeZone)],
+        ["Status",h(statusName(r.status))],["Type",r.emergency?"Emergency":"Routine"]
+      ])+(state.demo?"<p>Demo appointment only</p>":"")+action("Print or save PDF","print"));
+      return;
+    }
+    case "move":
+      finding={move:id,date:"",q:""}; location.hash="find"; return;
+    case "stop-move":
+      finding={move:"",date:"",q:""}; location.hash="profile"; return;
+    case "times": return chooseTime(id,byId("care-filter")?.elements.date.value||finding.date||hospitalDay());
+    case "choose-time": {
+      const d=directory.find(d=>String(d.id)===key), slot=openTimes.find(t=>String(t.id)===value);
+      const visitId=Number(finding.move)||null;
+      return showModalForm(visitId?"Reschedule visit":"Confirm booking","",visitId?"Move appointment":"Book appointment",
+        ()=>request(carePath+"book",{method:"POST",body:{slotId:slot.id,visitId}}),
+        {intro:`<p class="hint">${state.doctorMailLive?"The assigned doctor will be notified after booking. Sample addresses are excluded.":"Doctor emails are in preview mode. No real email will be sent."}</p><p>Booking for <strong>${h(session.name)}</strong> · ${h(session.email)}</p><p><strong>${h(d.name)}</strong> · ${h(d.department)}</p><p>${h(dateTime(slot.start))} · ${h(state.timeZone)}</p>`,
+         redirect:true,success:visitId?"Appointment moved.":"Appointment booked.",after:data=>{state.savedVisit=data.id;finding.move="";location.hash="my-visits";}});
+    }
+    case "queue": {
+      const label=key==="join"?"Join waitlist":key==="accept"?"Accept appointment":"Leave waitlist";
+      const d=directory.find(d=>String(d.id)===value);
+      return showModalForm(label,"",label,()=>request(carePath+"queue/"+value+"/"+key,{method:"POST"}),
+       {intro:key==="join"?"<p>Join the queue for "+h(d?.name)+"? The doctor can book a time for you. "+(state.doctorMailLive?"We’ll email the doctor and send you confirmation when they book.":"Emails are in preview mode.")+"</p>":"<p>Confirm this change?</p>",
+        success:"Waitlist updated.",after:()=>{location.hash=key==="accept"?"my-visits":"myqueue";}});
+    }
+    case "follow": {
+      const r=summaries.find(x=>String(x.id)===id);
+      finding={move:"",q:r.doctor,date:r.notes.followUp>=hospitalDay()?r.notes.followUp:hospitalDay()};
+      location.hash="find";return;
+    }
+    case "print-note": {
+      const r=summaries.find(x=>String(x.id)===id);
+      openDialog("Visit record", "<p>"+h(session.name)+(summaries.some(x=>x.visitId===r.visitId&&x.id>r.id)?" · Superseded":"")+"</p>"+recordText(r)+action("Print","print"));
+      return;
+    }
+    case "print": window.print(); return;
+    case "bio": {
+      const ticket=beginDialog("Doctor profile");
+      const d=await request(carePath+"bio");
+      if(!activeDialog(ticket))return;
+      return showModalForm("My public doctor profile",
+        inputField("qualifications","Qualifications","text",d.qualifications||"",false,'maxlength="160"')+
+        inputField("languages","Languages","text",d.languages||"",false,'maxlength="120"')+
+        inputField("room","Consultation room","text",d.room||"",false,'maxlength="80"')+
+        noteField("introduction","Professional introduction",d.introduction,600),"Save profile",
+        body=>request(carePath+"bio",{method:"POST",body}),{intro:"<p>Visible to signed-in patients. Omit private contact information.</p>"});
+    }
+    case "notes": {
+      const ticket=beginDialog("Visit record");
+      const history=await request(carePath+"records/"+id);
+      if(!activeDialog(ticket))return;
+      const n=history[0]?.notes||{};
+      return showModalForm("Publish visit record",noteField("summary","Visit summary",n.summary,2000,true)+
+        noteField("prescription","Prescription and instructions",n.prescription,3000)+noteField("results","Test results",n.results,2000)+
+        inputField("followUp","Follow-up date","date",n.followUp||"",false,'min="'+hospitalDay()+'"'),
+        "Publish to patient",body=>request(carePath+"records/"+id,{method:"POST",body:{...body,followUp:body.followUp||null}}),
+        {intro:"<p>Visible to the patient. Earlier versions remain in the history.</p>"+(state.demo?"<p>Use fictional details only.</p>":""),
+        note:history.length?"<details><summary>Published versions</summary>"+history.map(recordText).join("")+"</details>":""});
+    }
+  }
+}
+
 async function runAction(name, id, button) {
+  if (["slip","move","stop-move","times","choose-time","queue","follow","print-note","print","bio","notes"].includes(name)) return careAction(name,id||"");
   if (attendance[name]) return updateAttendance(name, id);
   switch (name) {
+    case "approve": case "new-time": return approveTime(id,name==="new-time");
+    case "personal": {
+      const { details } = await request("/profile");
+      return showModalForm("My personal details",
+        inputField("gender","Gender","text",details.gender || "",false,'maxlength="40"') +
+        inputField("bloodGroup","Blood group (self-reported)","text",details.bloodGroup || "",false,'placeholder="A+ or leave blank" maxlength="3"') +
+        inputField("address","Address","text",details.address || "",false,'maxlength="300"'),
+        "Save", values => request("/profile/personal",{method:"POST",body:{
+          gender:values.gender || "",bloodGroup:(values.bloodGroup || "").toUpperCase().trim(),address:values.address || ""
+        }}),{success:"Personal details updated."});
+    }
+    case "export": return exportReport(id);
+    case "emergency-page": emergencyPage = Number(id); return showRoute();
+    case "respond": {
+      state.savedVisit=null;
+      const [decision,visit] = id.split(":");
+      const cancel = decision === "cancel";
+      return confirmAction(cancel ? "Cancel appointment" : "Confirm appointment",
+        cancel ? "Release this appointment slot?" : "Confirm that you plan to attend?",
+        cancel ? "Cancel visit" : "Confirm visit", () => request("/profile/visits/"+visit+"/"+decision,{method:"POST"}),
+        cancel ? "Appointment cancelled." : "Appointment confirmed.", cancel);
+    }
     case "reload": return showRoute();
     case "close": return modal.close();
     case "today":
@@ -1254,6 +1669,8 @@ byId("close-modal").addEventListener("click", () => modal.close());
 modal.addEventListener("close", () => {
   if (modal.open) return;
   dialogRequest++;
+  const createdPassword = dialogBody.querySelector('[name="createdPassword"]');
+  if (createdPassword) { createdPassword.value = ""; dialogBody.replaceChildren(); }
   const setupLinkField = byId("created-setup-url");
   if (setupLinkField) {
     setupLinkField.value = "";
@@ -1287,7 +1704,9 @@ content.addEventListener("submit", event => {
   event.preventDefault();
   const values = fieldsFrom(form);
   switch (form.id) {
+    case "care-filter": finding={...finding,...values}; break;
     case "appointment-filter": state.appointment = { ...values, page: 0 }; break;
+    case "queue-filter": state.queueDate = values.date; break;
     case "schedule-filter": state.scheduleDate = values.date; break;
     case "patient-filter": state.patientSearch = values.q; break;
     case "slot-filter": state.slots = values; break;
@@ -1295,6 +1714,10 @@ content.addEventListener("submit", event => {
     case "analytics-filter": state.analytics = values; break;
   }
   showRoute();
+});
+
+window.addEventListener("focus",()=>{
+  if(session?.role==="PATIENT" && ["profile","my-visits"].includes(state.route) && !modal.open) showRoute();
 });
 
 async function setup() {
@@ -1309,6 +1732,7 @@ async function setup() {
     state.setupDelivery = options.setupDelivery === "staff-link" ? "staff-link" : "email";
     state.demoPatientEmail = state.demo && typeof options.demoPatientEmail === "string" ? options.demoPatientEmail : "";
     byId("demo-patient").hidden = !state.demoPatientEmail;
+    state.doctorMailLive = options.doctorMailLive === true;
     state.demoMail = (options.demoMail ?? options.demo) === true;
     byId("receptionist-list").replaceChildren(...(options.receptionists || []).map(person => {
       const button = document.createElement("button");

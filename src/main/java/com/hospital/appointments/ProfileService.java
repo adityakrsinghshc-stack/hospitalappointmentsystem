@@ -28,6 +28,43 @@ class ProfileService {
         this.clock = clock;
     }
 
+    @Transactional
+    void respond(long id, String decision) {
+        StaffAccount account = accounts.findByEmailAndEnabledTrue(StaffAccess.current().username())
+                .orElseThrow(() -> ApiProblem.forbidden("Inactive account."));
+        if (!"PATIENT".equals(account.role) || account.patientId == null) {
+            throw ApiProblem.forbidden("Patient account required.");
+        }
+        Appointment visit = scheduling.lockAppointment(id);
+        Patient patient = db.find(Patient.class, account.patientId);
+        if (patient == null || !patient.active || !account.patientId.equals(
+                db.getEntityManagerFactory().getPersistenceUnitUtil().getIdentifier(visit.patient))) {
+            throw ApiProblem.missing("Visit unavailable.");
+        }
+        if (visit.emergency || visit.status != AppointmentStatus.BOOKED ||
+                !visit.scheduledAt.isAfter(LocalDateTime.now(clock))) {
+            throw ApiProblem.conflict("Only future routine bookings can be changed.");
+        }
+        switch (decision) {
+            case "confirm" -> scheduling.confirmFromReminder(id);
+            case "cancel" -> scheduling.cancelFromReminder(id);
+            default -> throw ApiProblem.bad("Choose confirm or cancel.");
+        }
+    }
+
+    @Transactional
+    void updatePersonal(ProfileController.Personal input) {
+        var account = accounts.findByEmailAndEnabledTrue(StaffAccess.current().username())
+                .orElseThrow(() -> ApiProblem.forbidden("Inactive account."));
+        if (!"PATIENT".equals(account.role) || account.patientId == null)
+            throw ApiProblem.forbidden("Patient account required.");
+        var patient = db.find(Patient.class, account.patientId, LockModeType.PESSIMISTIC_WRITE);
+        if (patient == null || !patient.active) throw ApiProblem.forbidden("Inactive profile.");
+        patient.gender = input.gender().trim();
+        patient.address = input.address().trim();
+        patient.bloodGroup = input.bloodGroup();
+    }
+
     ProfileView profile() {
         StaffAccount account = accounts.findByEmailAndEnabledTrue(StaffAccess.current().username())
                 .orElseThrow(() -> ApiProblem.forbidden("This account is inactive."));
@@ -40,7 +77,7 @@ class ProfileService {
                     throw ApiProblem.forbidden("This patient profile is inactive.");
                 }
                 yield new ProfileView(patient.name, account.email, account.role, zone,
-                        new ProfileDetails(patient.phone, patient.birthDate, null, null),
+                        new ProfileDetails(patient.phone, patient.birthDate, null, null, patient.gender, patient.bloodGroup, patient.address),
                         List.of(), patientAppointments(patient.id));
             }
             case "DOCTOR" -> {
@@ -139,7 +176,7 @@ class ProfileService {
                 """, Appointment.class)
                 .setParameter("patient", patientId)
                 .getResultList().stream()
-                .map(a -> new PatientAppointment(a.id, a.doctor.name, a.doctor.department.name, a.scheduledAt, a.status))
+                .map(a -> new PatientAppointment(a.id, a.doctor.name, a.doctor.department.name, a.scheduledAt, a.status, a.emergency, a.confirmed, a.doctor.room, a.slot==null?null:a.slot.endsAt))
                 .toList();
     }
 
@@ -169,12 +206,17 @@ class ProfileService {
 
     enum ShiftType { WORK, ON_CALL }
 
-    record ProfileDetails(String phone, LocalDate birthDate, String specialty, String departmentName) {}
+    record ProfileDetails(String phone, LocalDate birthDate, String specialty, String departmentName,
+                          String gender, String bloodGroup, String address) {
+        ProfileDetails(String phone, LocalDate birthDate, String specialty, String departmentName) {
+            this(phone,birthDate,specialty,departmentName,null,null,null);
+        }
+    }
     record ProfileView(String name, String email, String role, String timeZone, ProfileDetails details,
                        List<ShiftView> shifts, List<PatientAppointment> appointments) {}
     record ShiftView(Long id, LocalDateTime startsAt, LocalDateTime endsAt, ShiftType type) {}
     record PatientAppointment(Long id, String doctorName, String departmentName, LocalDateTime scheduledAt,
-                              AppointmentStatus status) {}
+                              AppointmentStatus status, boolean emergency, boolean confirmed, String room, LocalDateTime endsAt) {}
     record DoctorAppointment(Long id, String patientName, LocalDateTime scheduledAt,
                              AppointmentStatus status, boolean emergency) {}
     record AvailabilityView(Long id, LocalDateTime startsAt, LocalDateTime endsAt, boolean reserved, boolean available) {}

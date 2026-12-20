@@ -27,7 +27,7 @@ import org.springframework.test.web.servlet.ResultActions;
         "spring.datasource.url=jdbc:h2:mem:api_test;MODE=MySQL;DB_CLOSE_DELAY=-1",
         "app.seed.demo=true",
         "app.mail.mode=demo",
-        "app.ai.enabled=false"
+        "springdoc.api-docs.enabled=true", "springdoc.swagger-ui.enabled=true", "app.ai.enabled=false"
 })
 @ActiveProfiles("demo")
 @AutoConfigureMockMvc
@@ -35,6 +35,85 @@ class HospitalApiTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired Clock clock;
+    @Test
+    void patientBookingAndVisitPrivacy() throws Exception {
+        String base="/api/profile/care/";
+        var first=login("patient1@example.test");
+        var pat=bearer(first);
+        var other=bearer(login("patient2@example.test"));
+        var doc=login("doctor@hospital.demo");
+        var doctor=bearer(doc);
+        var id=doc.path("doctorId").asLong();
+        var date=LocalDate.now(clock).plusDays(5).toString();
+        var cards=read(mvc.perform(get(base+"doctors").header("Authorization",pat)).andExpect(status().isOk()));
+        assertThat(cards.size()).isPositive();
+        assertThat(cards.toString()).doesNotContain("email","patientName");
+        var slots=read(mvc.perform(get(base+"openings").param("doctorId",""+id).param("date",date)
+                .header("Authorization",pat)).andExpect(status().isOk()));
+        var visit=read(mvc.perform(post(base+"book").header("Authorization",pat).contentType(MediaType.APPLICATION_JSON)
+                .content(body(Map.of("slotId",slots.get(0).get("id").asLong())))).andExpect(status().isOk()));
+        var move=body(Map.of("slotId",slots.get(1).get("id").asLong(),"visitId",visit.get("id").asLong()));
+        mvc.perform(post(base+"book").header("Authorization",other).contentType(MediaType.APPLICATION_JSON)
+                .content(move)).andExpect(status().isNotFound());
+        mvc.perform(post(base+"book").header("Authorization",pat).contentType(MediaType.APPLICATION_JSON)
+                .content(move)).andExpect(status().isOk());
+        mvc.perform(post(base+"queue/"+id+"/join").header("Authorization",pat)).andExpect(status().isNoContent());
+        var queue=read(mvc.perform(get(base+"queue").header("Authorization",pat)).andExpect(status().isOk()));
+        String leave=base+"queue/"+queue.get(0).get("id").asLong()+"/leave";
+        mvc.perform(post(leave).header("Authorization",other)).andExpect(status().isNotFound());
+        mvc.perform(post(leave).header("Authorization",pat)).andExpect(status().isNoContent());
+        var notes=body(Map.of("summary","Sample summary","prescription","Sample record"));
+        mvc.perform(post(base+"records/"+visit.get("id").asLong()).header("Authorization",doctor)
+                .contentType(MediaType.APPLICATION_JSON).content(notes)).andExpect(status().isConflict());
+        var visits=read(mvc.perform(get("/api/profile").header("Authorization",pat)).andExpect(status().isOk())).get("appointments");
+        var past=StreamSupport.stream(visits.spliterator(),false).filter(v->v.path("status").asText().equals("SHOWED"))
+                .findFirst().orElseThrow();
+
+        String author = switch (past.path("doctorName").asText()) {
+            case "Dr. Mira Shah" -> "mira";
+            case "Dr. Neha Iyer" -> "neha";
+            case "Dr. Vikram Nair" -> "vikram";
+            case "Dr. Rohan Mehta" -> "rohan";
+            default -> "doctor";
+        };
+        var route=base+"records/"+past.get("id").asLong();
+        mvc.perform(post(route).header("Authorization",pat).contentType(MediaType.APPLICATION_JSON).content(notes))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(route).header("Authorization",bearer(login((author.equals("doctor")?"mira":"doctor")+"@hospital.demo")))
+                .contentType(MediaType.APPLICATION_JSON).content(notes)).andExpect(status().isNotFound());
+        mvc.perform(post(route).header("Authorization",bearer(login(author+"@hospital.demo")))
+                .contentType(MediaType.APPLICATION_JSON).content(notes)).andExpect(status().isOk());
+        assertThat(read(mvc.perform(get(base+"records").header("Authorization",pat)).andExpect(status().isOk())).toString()).contains("Sample record");
+        assertThat(read(mvc.perform(get(base+"records").header("Authorization",other)).andExpect(status().isOk())).toString()).doesNotContain("Sample record");
+    }
+    @Test
+    void deskCoverageAndAdminReports() throws Exception {
+        mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
+        assertThat(read(mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())).path("paths")
+                .has("/api/emergency/status")).isTrue();
+        String desk = bearer(login("reception@hospital.demo"));
+        String admin = bearer(login(InitialData.DEMO_ADMIN));
+        assertThat(read(mvc.perform(get("/api/emergency/status").header("Authorization",desk))
+                .andExpect(status().isOk())).path("interval").asInt()).isEqualTo(4);
+        String today = LocalDate.now(clock).toString();
+        for (String type : java.util.List.of("xlsx","pdf")) {
+            var url = "/api/analytics/report/"+type+"?from="+today+"&to="+today;
+            mvc.perform(get(url).header("Authorization",desk)).andExpect(status().isForbidden());
+            byte[] data = mvc.perform(get(url).header("Authorization",admin)).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsByteArray();
+            if (type.equals("pdf")) {
+                try (var pdf = org.apache.pdfbox.Loader.loadPDF(data)) {
+                    assertThat(pdf.getNumberOfPages()).isPositive();
+                }
+            } else {
+                try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(data))) {
+                    assertThat(book.getSheetAt(0).getSheetName()).isEqualTo("Attendance");
+                }
+            }
+        }
+        assertThat(SmsReminder.eligible("+919999999999","")).isFalse();
+        assertThat(SmsReminder.eligible("+919999999999","+919999999999")).isTrue();
+    }
 
     @Test
     void loginEnforcesRolesAndDoctorOwnership() throws Exception {
@@ -73,7 +152,7 @@ class HospitalApiTest {
                 .andExpect(status().isOk()));
         long departmentId = departments.get(0).path("id").asLong();
         String doctorInput = body(Map.of("name", "Dr. Samira Jain", "email", "samira@hospital.demo",
-                "specialty", "General Practice", "departmentId", departmentId));
+                "specialty", "General Practice", "departmentId", departmentId, "password", "DoctorTemporary123!"));
         JsonNode doctor = read(mvc.perform(post("/api/doctors").header("Authorization", token)
                 .contentType(MediaType.APPLICATION_JSON).content(doctorInput)).andExpect(status().isCreated()));
         assertThat(doctor.path("departmentId").asLong()).isEqualTo(departmentId);
@@ -81,7 +160,7 @@ class HospitalApiTest {
         mvc.perform(put("/api/doctors/{id}", doctor.path("id").asLong()).header("Authorization", token)
                 .contentType(MediaType.APPLICATION_JSON).content(doctorInput)).andExpect(status().isForbidden());
         mvc.perform(post("/api/departments").header("Authorization", token).contentType(MediaType.APPLICATION_JSON)
-                .content(body(Map.of("name", "New department")))).andExpect(status().isForbidden());
+                .content(body(Map.of("name", "New department")))).andExpect(status().isCreated());
     }
 
     @Test
@@ -152,6 +231,24 @@ class HospitalApiTest {
                 .andExpect(status().isCreated()));
 
         String patient = bearer(first);
+        mvc.perform(post("/api/profile/personal").header("Authorization", patient)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body(Map.of("gender","Test","bloodGroup","O+","address","Test Road"))))
+                .andExpect(status().isNoContent());
+        assertThat(read(mvc.perform(get("/api/profile").header("Authorization",patient))
+                .andExpect(status().isOk())).path("details").path("address").asText()).isEqualTo("Test Road");
+        assertThat(read(mvc.perform(get("/api/profile").header("Authorization",bearer(second)))
+                .andExpect(status().isOk())).path("details").path("address").asText()).isNotEqualTo("Test Road");
+        mvc.perform(post("/api/profile/personal").header("Authorization",desk)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body(Map.of("gender","","bloodGroup","","address","")))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/profile/visits/{id}/cancel", otherVisit.path("id").asLong())
+                .header("Authorization",patient)).andExpect(status().isNotFound());
+        for (String choice : java.util.List.of("confirm","cancel")) {
+            mvc.perform(post("/api/profile/visits/{id}/{choice}",ownVisit.path("id").asLong(),choice)
+                    .header("Authorization",patient)).andExpect(status().isNoContent());
+        }
+        mvc.perform(get("/api/emergency/status").header("Authorization",patient)).andExpect(status().isForbidden());
         JsonNode profile = read(mvc.perform(get("/api/profile").header("Authorization", patient)
                 .param("patientId", second.path("patientId").asText())).andExpect(status().isOk()));
         assertThat(profile.path("role").asText()).isEqualTo("PATIENT");
@@ -231,12 +328,16 @@ class HospitalApiTest {
         String password = "ProfileTest123!";
         JsonNode patient = read(mvc.perform(post("/api/patients").header("Authorization", receptionist)
                 .contentType(MediaType.APPLICATION_JSON).content(body(Map.of("name", "Profile Test Patient",
-                        "email", email, "phone", "+91 00000 11000", "birthDate", "1988-06-06"))))
+                        "email", email, "phone", "+91 00000 11000", "birthDate", "1988-06-06",
+                        "password", password))))
                 .andExpect(status().isCreated()));
-        String path = "/api/patients/" + patient.path("id").asLong() + "/account";
-        mvc.perform(post(path).header("Authorization", receptionist).contentType(MediaType.APPLICATION_JSON)
-                .content(body(Map.of("password", password)))).andExpect(status().isCreated());
-        JsonNode signIn = login(email, password);
+        assertThat(patient.path("id").asLong()).isPositive();
+        JsonNode first = login(email, password);
+        assertThat(first.path("passwordChangeRequired").asBoolean()).isTrue();
+        mvc.perform(post("/api/auth/first-password").contentType(MediaType.APPLICATION_JSON)
+                .content(body(Map.of("email", email, "currentPassword", password, "newPassword", "PersonalProfile123!"))))
+                .andExpect(status().isNoContent());
+        JsonNode signIn = login(email, "PersonalProfile123!");
         assertThat(signIn.path("role").asText()).isEqualTo("PATIENT");
         JsonNode profile = read(mvc.perform(get("/api/profile").header("Authorization", bearer(signIn)))
                 .andExpect(status().isOk()));

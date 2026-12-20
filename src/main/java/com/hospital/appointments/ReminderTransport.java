@@ -21,15 +21,17 @@ public class ReminderTransport {
     private final ObjectProvider<JavaMailSender> senders;
     private final Clock clock;
     private final boolean demo;
+    private final GoogleRelay relay;
     private final String from;
     private final Deque<DemoMessage> inbox = new ArrayDeque<>();
 
-    ReminderTransport(ObjectProvider<JavaMailSender> senders, Clock clock,
+    ReminderTransport(GoogleRelay relay, ObjectProvider<JavaMailSender> senders, Clock clock,
                       @Value("${app.mail.mode:demo}") String mode,
                       @Value("${app.mail.from:appointments@hospital.local}") String from) {
-        if (!List.of("demo", "smtp").contains(mode)) {
+        if (!List.of("demo", "smtp", "google").contains(mode)) {
             throw new IllegalArgumentException("Set app.mail.mode to demo or smtp.");
         }
+        this.relay = relay;
         this.senders = senders;
         this.clock = clock;
         this.demo = "demo".equals(mode);
@@ -53,6 +55,15 @@ public class ReminderTransport {
             return;
         }
 
+        if (relay.enabled()) { relay.send(recipient, subject, plainText, html); return; }
+        sendSmtp(recipient,subject,plainText,html);
+    }
+
+    void previewDoctor(String recipient,String subject,String body) {
+        store(new DemoMessage(recipient,subject,body,null,null,LocalDateTime.now(clock)));
+    }
+
+    void sendSmtp(String recipient,String subject,String plainText,String html) {
         JavaMailSender sender = senders.getIfAvailable();
         if (sender == null) {
             throw new MailPreparationException("SMTP mode requires spring.mail.host.");

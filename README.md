@@ -2,6 +2,15 @@
 
 Staff can manage appointments, see no-show risk, send reminders, and route urgent obstetric visits to the on-call doctor. Patients and staff each have their own profile. The app serves its dashboard and REST API from the same Spring Boot process.
 
+## Department and account workflows
+
+- Administrators and receptionists can add departments from **Departments** or while adding a doctor. Department editing and deactivation remain administrator-only.
+- New doctors and patients receive a generated temporary password when staff create their records. The account is saved with a password hash and requires a personal password at first sign-in. Share temporary credentials privately.
+- Admin analytics includes appointment status, daily volume, doctor and department workload, waitlist requests and emergency counts for the selected date range.
+- The demo includes six additional major departments. Existing PostgreSQL installations can optionally run `scripts/seed-major-departments.sql` against the application schema. The script preserves existing entries and can be rerun.
+
+Live patient records, account passwords and deployment secrets are not included in this repository.
+
 ## Run the demo
 
 Use **Java 17–25**. Open a terminal in the folder containing the delivered JAR and start the application.

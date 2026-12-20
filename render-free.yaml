@@ -1,0 +1,46 @@
+services:
+  - type: web
+    name: aarogya-sadan-private-free
+    branch: private-free
+    runtime: docker
+    region: singapore
+    plan: free
+    autoDeployTrigger: "off"
+    healthCheckPath: /api/auth/options
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: postgres
+      - key: APP_SEED_DEMO
+        value: "false"
+      - key: SPRING_DATASOURCE_HIKARI_MINIMUMIDLE
+        value: "0"
+      - key: SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE
+        value: "4"
+      - key: SPRING_DATASOURCE_HIKARI_IDLETIMEOUT
+        value: "60000"
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: APP_BOOTSTRAP_EMAIL
+        sync: false
+      - key: APP_BOOTSTRAP_PASSWORD
+        sync: false
+      - key: APP_JWT_SECRET
+        generateValue: true
+      - key: GOOGLE_SCRIPT_URL
+        sync: false
+      - key: GOOGLE_RELAY_KEY
+        sync: false
+      - key: APP_MAIL_MODE
+        value: google
+      - key: APP_ACCOUNT_SETUP_DELIVERY
+        value: email
+      - key: APP_JOBS_ROLLING
+        value: "true"
+      - key: APP_JOBS_REMINDER_CRON
+        value: "0 */10 * * * *"
+      - key: APP_SMS_ENABLED
+        value: "false"

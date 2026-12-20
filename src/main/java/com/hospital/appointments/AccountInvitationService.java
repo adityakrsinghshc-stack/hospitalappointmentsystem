@@ -128,7 +128,7 @@ class AccountInvitationService {
     }
 
     private Invitation issue(StaffAccount pending, String address, String name, String role, Long doctorId, Long patientId) {
-        if (!staffLink && !demo && !"smtp".equals(mailMode)) {
+        if (!staffLink && !demo && !"smtp".equals(mailMode) && !"google".equals(mailMode)) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Account invitation email is not configured.");
         }
         String email = canonicalEmail(address);

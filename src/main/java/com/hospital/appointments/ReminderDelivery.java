@@ -34,10 +34,12 @@ public class ReminderDelivery {
     private final TemplateEngine templates;
     private final ReminderTransport mail;
     private final String baseUrl;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     ReminderDelivery(EntityManager entities, SchedulingService scheduling, RiskService risk, Clock clock,
-                     TemplateEngine templates, ReminderTransport mail,
+                     TemplateEngine templates, ReminderTransport mail, org.springframework.context.ApplicationEventPublisher events,
                      @Value("${app.base-url:http://localhost:8080}") String baseUrl) {
+        this.events = events;
         this.entities = entities;
         this.scheduling = scheduling;
         this.risk = risk;
@@ -88,6 +90,7 @@ public class ReminderDelivery {
         scheduling.recordReminderSent(appointment);
         entities.flush();
         mail.send(patient.email, "Appointment reminder", plainText, html, confirmUrl, cancelUrl);
+        events.publishEvent(new SmsReminder.Notice(patient.phone, when));
         return true;
     }
 

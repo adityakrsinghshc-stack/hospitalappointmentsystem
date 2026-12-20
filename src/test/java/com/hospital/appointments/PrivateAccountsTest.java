@@ -74,23 +74,29 @@ class PrivateAccountsTest {
                 .andExpect(status().isCreated()));
         String doctorEmail = "private-doctor@example.test";
         JsonNode doctor = read(send("/api/doctors", admin, Map.of("name", "Dr. Private Test", "email", doctorEmail,
-                "departmentId", department.path("id").asLong(), "specialty", "General Practice"))
+                "departmentId", department.path("id").asLong(), "specialty", "General Practice",
+                "password", "TemporaryDoctor123!"))
                 .andExpect(status().isCreated()));
         String doctorInvite = "/api/doctors/" + doctor.path("id").asLong() + "/invitation";
         send(doctorInvite, desk, null).andExpect(status().isForbidden());
-        send(doctorInvite, admin, null).andExpect(status().isCreated());
-        activate(setupLinks.get(doctorEmail), "PrivateDoctorTest123!").andExpect(status().isNoContent());
+        send(doctorInvite, admin, null).andExpect(status().isConflict());
+        assertThat(read(signIn(doctorEmail, "TemporaryDoctor123!").andExpect(status().isOk()))
+                .path("passwordChangeRequired").asBoolean()).isTrue();
+        send("/api/auth/first-password", null, Map.of("email", doctorEmail, "currentPassword", "TemporaryDoctor123!",
+                "newPassword", "PrivateDoctorTest123!")).andExpect(status().isNoContent());
         signIn(doctorEmail, "PrivateDeskTest123!").andExpect(status().isUnauthorized());
         String doctorToken = bearer(signIn(doctorEmail, "PrivateDoctorTest123!"));
 
         String patientEmail = "private-patient@example.test";
         JsonNode patient = read(send("/api/patients", desk, Map.of("name", "Private Patient", "email", patientEmail,
-                "phone", "+91 00000 11001", "birthDate", "1990-05-06")).andExpect(status().isCreated()));
+                "phone", "+91 00000 11001", "birthDate", "1990-05-06", "password", "TemporaryPatient123!"))
+                .andExpect(status().isCreated()));
         String patientRecord = "/api/patients/" + patient.path("id").asLong();
         send(patientRecord + "/account", desk, Map.of("password", "StaffChosenTest123!"))
                 .andExpect(status().isForbidden());
-        send(patientRecord + "/invitation", desk, null).andExpect(status().isCreated());
-        activate(setupLinks.get(patientEmail), "PrivatePatientTest123!").andExpect(status().isNoContent());
+        send(patientRecord + "/invitation", desk, null).andExpect(status().isConflict());
+        send("/api/auth/first-password", null, Map.of("email", patientEmail, "currentPassword", "TemporaryPatient123!",
+                "newPassword", "PrivatePatientTest123!")).andExpect(status().isNoContent());
         signIn(patientEmail, "PrivateDoctorTest123!").andExpect(status().isUnauthorized());
         String patientToken = bearer(signIn(patientEmail, "PrivatePatientTest123!"));
 
@@ -149,7 +155,7 @@ class PrivateAccountsTest {
         final Map<String, String> setupLinks = new HashMap<>();
 
         CapturedMail(ObjectProvider<JavaMailSender> senders, Clock clock) {
-            super(senders, clock, "smtp", "appointments@example.test");
+            super(new GoogleRelay(new ObjectMapper(),"smtp","","",false),senders, clock, "smtp", "appointments@example.test");
         }
 
         @Override
