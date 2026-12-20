@@ -3,6 +3,7 @@ package com.hospital.appointments;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,23 +27,33 @@ public class ReminderService {
 
     public RunResult runTomorrow() {
         LocalDate tomorrow = LocalDate.now(clock).plusDays(1);
-        List<Long> candidates = entities.createQuery("""
-                select a.id from Appointment a
+        return runRange(tomorrow.atStartOfDay(),tomorrow.plusDays(1).atStartOfDay());
+    }
+
+    RunResult runDue() {
+        LocalDateTime now = LocalDateTime.now(clock);
+        return runRange(now,now.plusHours(24).plusNanos(1));
+    }
+
+    private RunResult runRange(LocalDateTime start, LocalDateTime end) {
+        List<Object[]> candidates = entities.createQuery("""
+                select a.id, a.scheduledAt from Appointment a
                 where a.emergency = false and a.status = :status and a.reminderSent = false
                   and a.confirmed = false and a.scheduledAt >= :start and a.scheduledAt < :end
                 order by a.scheduledAt, a.id
-                """, Long.class)
+                """, Object[].class)
                 .setParameter("status", AppointmentStatus.BOOKED)
-                .setParameter("start", tomorrow.atStartOfDay())
-                .setParameter("end", tomorrow.plusDays(1).atStartOfDay())
+                .setParameter("start", start)
+                .setParameter("end", end)
                 .getResultList();
         String copy = candidates.isEmpty() ? "" : language.reminderCopy();
         int sent = 0;
         int skipped = 0;
         int failed = 0;
-        for (long id : candidates) {
+        for (Object[] row : candidates) {
+            long id = (Long) row[0];
             try {
-                if (delivery.send(id, tomorrow, copy)) {
+                if (delivery.send(id, ((LocalDateTime) row[1]).toLocalDate(), copy)) {
                     sent++;
                 } else {
                     skipped++;

@@ -60,3 +60,11 @@ app:
   bootstrap:
     email: ${APP_BOOTSTRAP_EMAIL:}
     password: ${APP_BOOTSTRAP_PASSWORD:}
+
+springdoc:
+  api-docs:
+    enabled: ${API_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: ${API_DOCS_ENABLED:false}
+    disable-swagger-default-url: true
+    validator-url: ""

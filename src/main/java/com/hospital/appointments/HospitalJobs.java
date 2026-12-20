@@ -44,9 +44,12 @@ public class HospitalJobs {
         log.info("No-show model trained: {}. Labelled samples: {}.", result.trained(), result.sampleCount());
     }
 
+    @org.springframework.beans.factory.annotation.Value("${app.jobs.rolling:false}")
+    private boolean rolling;
+
     @Scheduled(cron = "${app.jobs.reminder-cron:0 0 9 * * *}", zone = "${app.time-zone:Asia/Kolkata}")
     public void sendReminders() {
-        ReminderService.RunResult result = reminders.runTomorrow();
+        ReminderService.RunResult result = rolling ? reminders.runDue() : reminders.runTomorrow();
         log.info("Appointment reminders sent: {}. Failed: {}. Skipped: {}.",
                 result.sent(), result.failed(), result.skipped());
     }

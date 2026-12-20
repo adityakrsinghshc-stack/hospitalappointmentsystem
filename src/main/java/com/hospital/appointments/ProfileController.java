@@ -32,6 +32,23 @@ class ProfileController {
         return profiles.profile();
     }
 
+    @PostMapping("/visits/{id}/{decision}")
+    @PreAuthorize("hasRole('PATIENT')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void respond(@org.springframework.web.bind.annotation.PathVariable long id,
+                 @org.springframework.web.bind.annotation.PathVariable String decision) {
+        profiles.respond(id, decision);
+    }
+
+    record Personal(@NotNull @jakarta.validation.constraints.Size(max=40) String gender,
+                    @NotNull @jakarta.validation.constraints.Pattern(regexp="((A|B|AB|O)[+-])?") String bloodGroup,
+                    @NotNull @jakarta.validation.constraints.Size(max=300) String address) {}
+
+    @PostMapping("/personal")
+    @PreAuthorize("hasRole('PATIENT')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void personal(@Valid @RequestBody Personal input) { profiles.updatePersonal(input); }
+
     @GetMapping("/schedule")
     @PreAuthorize("hasRole('DOCTOR')")
     ProfileService.DoctorSchedule schedule(

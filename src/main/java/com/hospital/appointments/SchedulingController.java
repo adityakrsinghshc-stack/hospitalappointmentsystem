@@ -32,9 +32,11 @@ class SchedulingController {
     private static final String STAFF = "hasAnyRole('ADMIN','RECEPTIONIST','DOCTOR')";
 
     private final SchedulingService scheduling;
+    private final TemporaryPasswordService temporaryPasswords;
 
-    SchedulingController(SchedulingService scheduling) {
+    SchedulingController(SchedulingService scheduling, TemporaryPasswordService temporaryPasswords) {
         this.scheduling = scheduling;
+        this.temporaryPasswords = temporaryPasswords;
     }
 
     @GetMapping("/departments")
@@ -50,7 +52,7 @@ class SchedulingController {
     }
 
     @PostMapping("/departments")
-    @PreAuthorize(ADMIN)
+    @PreAuthorize(DESK)
     @ResponseStatus(HttpStatus.CREATED)
     DepartmentView addDepartment(@Valid @RequestBody DepartmentInput input) {
         return scheduling.saveDepartment(null, input);
@@ -84,8 +86,9 @@ class SchedulingController {
     @PostMapping("/doctors")
     @PreAuthorize(DESK)
     @ResponseStatus(HttpStatus.CREATED)
-    DoctorView addDoctor(@Valid @RequestBody DoctorInput input) {
-        return scheduling.saveDoctor(null, input);
+    DoctorView addDoctor(@Valid @RequestBody NewDoctorInput input) {
+        return temporaryPasswords.createDoctor(new DoctorInput(input.name(), input.specialty(), input.email(),
+                input.departmentId(), input.obstetric(), input.birthDate(), input.phone()), input.password());
     }
 
     @PutMapping("/doctors/{id}")
@@ -116,8 +119,8 @@ class SchedulingController {
     @PostMapping("/patients")
     @PreAuthorize(DESK)
     @ResponseStatus(HttpStatus.CREATED)
-    PatientView addPatient(@Valid @RequestBody PatientInput input) {
-        return scheduling.savePatient(null, input);
+    PatientView addPatient(@Valid @RequestBody NewPatientInput input) {
+        return temporaryPasswords.create(input.name(), input.email(), input.phone(), input.birthDate(), input.password());
     }
 
     @PutMapping("/patients/{id}")
@@ -252,6 +255,14 @@ class SchedulingController {
         return scheduling.coverageGaps(day.atStartOfDay(), day.plusDays(1).atStartOfDay());
     }
 
+    record EmergencyStatus(java.time.LocalDateTime now, int interval) {}
+
+    @GetMapping("/emergency/status")
+    @PreAuthorize(DESK)
+    EmergencyStatus emergencyStatus() {
+        return new EmergencyStatus(scheduling.now(), scheduling.reservationInterval());
+    }
+
     @PostMapping("/emergency")
     @PreAuthorize(DESK)
     @ResponseStatus(HttpStatus.CREATED)
@@ -261,9 +272,21 @@ class SchedulingController {
 
     record DepartmentInput(@NotBlank @Size(max = 100) String name) {}
     record DoctorInput(@NotBlank @Size(max = 100) String name, @NotBlank @Size(max = 100) String specialty,
-            @NotBlank @Email @Size(max = 254) String email, @Positive long departmentId, boolean obstetric) {}
+            @NotBlank @Email @Size(max = 254) String email, @Positive long departmentId, boolean obstetric,
+            @jakarta.validation.constraints.Past LocalDate birthDate, @Size(max=40) String phone) {
+        DoctorInput(String name,String specialty,String email,long departmentId,boolean obstetric) {
+            this(name,specialty,email,departmentId,obstetric,null,null);
+        }
+    }
     record PatientInput(@NotBlank @Size(max = 100) String name, @NotBlank @Email @Size(max = 254) String email,
             @NotBlank @Size(max = 40) String phone, @NotNull LocalDate birthDate) {}
+    record NewDoctorInput(@NotBlank @Size(max = 100) String name, @NotBlank @Size(max = 100) String specialty,
+            @NotBlank @Email @Size(max = 254) String email, @Positive long departmentId, boolean obstetric,
+            @jakarta.validation.constraints.Past LocalDate birthDate, @Size(max=40) String phone,
+            @NotBlank @Size(min = 12, max = 72) String password) {}
+    record NewPatientInput(@NotBlank @Size(max = 100) String name, @NotBlank @Email @Size(max = 254) String email,
+            @NotBlank @Size(max = 40) String phone, @NotNull LocalDate birthDate,
+            @NotBlank @Size(min = 12, max = 72) String password) {}
     record TimeInput(@Positive long doctorId, @NotNull LocalDateTime startsAt, @NotNull LocalDateTime endsAt) {}
     record BookingInput(@Positive long patientId, @Positive long slotId) {}
     record RescheduleInput(@Positive long slotId) {}
@@ -273,7 +296,7 @@ class SchedulingController {
 
     record DepartmentView(Long id, String name, boolean active) {}
     record DoctorView(Long id, String name, String specialty, String email, Long departmentId,
-            String departmentName, boolean obstetric, boolean active) {}
+            String departmentName, boolean obstetric, boolean active, LocalDate birthDate, String phone) {}
     record PatientView(Long id, String name, String email, String phone, LocalDate birthDate, boolean active,
             long visitCount, long noShowCount) {}
     record SlotView(Long id, Long doctorId, String doctorName, LocalDateTime startsAt, LocalDateTime endsAt,

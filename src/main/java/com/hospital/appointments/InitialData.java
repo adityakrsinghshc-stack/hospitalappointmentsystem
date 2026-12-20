@@ -97,6 +97,7 @@ class InitialData implements ApplicationRunner {
                 }
                 seedDemoReceptionists();
                 seedDemoProfileAccounts();
+                seedMajorDepartments();
             } else if (users.existsByEmail(DEMO_ADMIN)) {
                 throw new IllegalStateException("Use a separate database for private accounts, without demo users.");
             } else if (users.count() == 0) {
@@ -162,6 +163,13 @@ class InitialData implements ApplicationRunner {
             doctor("Dr. Vikram Nair", "Dermatology", dermatology, false, "vikram")
         };
 
+        for (int index=0; index<doctors.length; index++) {
+            Doctor d=doctors[index];
+            d.qualifications = index==1 ? "MBBS, DM Cardiology" : "MBBS, MD ("+d.specialty+")";
+            d.languages = index%2==0 ? "Hindi, English" : "English, Hindi, Marathi";
+            d.room = "OPD "+(101+index);
+            d.introduction = "Outpatient consultations and follow-up visits in "+d.specialty+".";
+        }
         var patients = new ArrayList<Patient>();
         for (int i = 0; i < DEMO_PATIENT_COUNT; i++) {
             Patient patient = new Patient();
@@ -233,6 +241,7 @@ class InitialData implements ApplicationRunner {
     }
 
     private void seedHistory(LocalDate today, Doctor[] doctors, List<Patient> patients) {
+        boolean exampleRecord = false;
         Random random = new Random(8127);
         List<List<SeedOutcome>> history = new ArrayList<>();
         for (Patient patient : patients) {
@@ -267,6 +276,17 @@ class InitialData implements ApplicationRunner {
             risk.rescore(appointment);
             appointment.predictedProbability = syntheticProbability;
             db.persist(appointment);
+            if (!exampleRecord && patientIndex==0 && !noShow) {
+                var sample = new VisitRecord();
+                sample.visit=appointment;
+                sample.published=slot.endsAt;
+                sample.summary="Sample follow-up consultation. The clinician reviewed the previous visit.";
+                sample.prescription="Demo only. No medication prescribed.";
+                sample.results="Example report reviewed during the visit.";
+                sample.followUp=today.plusDays(2);
+                db.persist(sample);
+                exampleRecord=true;
+            }
             history.get(patientIndex).add(new SeedOutcome(slot.endsAt, noShow));
         }
     }
@@ -304,6 +324,16 @@ class InitialData implements ApplicationRunner {
                     db.persist(event);
                 }
             }
+        }
+    }
+
+    private void seedMajorDepartments() {
+        for (String name : List.of("Emergency Department (ER / Casualty)", "Outpatient Department (OPD)",
+                "Inpatient Wards & Critical Care (ICU)", "Operation Theatre (OT) & Anesthesiology",
+                "Internal Medicine & General Surgery", "Neurology & Neurosurgery")) {
+            boolean exists = !db.createQuery("select d.id from Department d where lower(d.name) = :name", Long.class)
+                    .setParameter("name", name.toLowerCase(Locale.ROOT)).getResultList().isEmpty();
+            if (!exists) department(name);
         }
     }
 

@@ -35,6 +35,12 @@ class Doctor {
     String name;
     @Column(nullable = false, length = 100)
     String specialty;
+    LocalDate birthDate;
+    @Column(length=40) String phone;
+    @Column(length=160) String qualifications;
+    @Column(length=120) String languages;
+    @Column(length=80) String room;
+    @Column(length=600) String introduction;
     @Column(nullable = false, unique = true, length = 254)
     String email;
     @ManyToOne(optional = false) @JoinColumn(name = "department_id")
@@ -58,6 +64,9 @@ class Patient {
     String phone;
     @Column(nullable = false)
     LocalDate birthDate;
+    @Column(length = 40) String gender;
+    @Column(length = 3) String bloodGroup;
+    @Column(length = 300) String address;
     @Column(nullable = false)
     boolean active = true;
 }

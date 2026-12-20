@@ -42,21 +42,27 @@ public class SchedulingService {
     private final EntityManager em;
     private final RiskService riskService;
     private final Clock clock;
+    private final org.springframework.context.ApplicationEventPublisher events;
+    private final DoctorMail doctorMail;
     private final int reserveEvery;
     private final int reservedWindowMinutes;
 
-    SchedulingService(EntityManager em, RiskService riskService, Clock clock,
+    SchedulingService(DoctorMail doctorMail, EntityManager em, RiskService riskService, Clock clock, org.springframework.context.ApplicationEventPublisher events,
             @Value("${app.scheduling.emergency-reserve-every:4}") int reserveEvery,
             @Value("${app.scheduling.emergency-reserved-window-minutes:15}") int reservedWindowMinutes) {
         if (reserveEvery < 1 || reservedWindowMinutes < 0) {
             throw new IllegalArgumentException("Emergency slot settings require a positive interval and a non-negative window.");
         }
+        this.doctorMail = doctorMail;
         this.em = em;
+        this.events = events;
         this.riskService = riskService;
         this.clock = clock;
         this.reserveEvery = reserveEvery;
         this.reservedWindowMinutes = reservedWindowMinutes;
     }
+
+    int reservationInterval() { return reserveEvery; }
 
     public LocalDateTime now() {
         return LocalDateTime.now(clock).withNano(0);
@@ -136,6 +142,10 @@ public class SchedulingService {
         doctor.name = input.name().trim();
         doctor.email = email;
         doctor.specialty = input.specialty().trim();
+        if ("ADMIN".equals(StaffAccess.current().role())) {
+            if (input.birthDate()!=null) doctor.birthDate=input.birthDate();
+            if (input.phone()!=null) doctor.phone=input.phone().trim();
+        }
         doctor.department = department;
         doctor.obstetric = input.obstetric();
         if (id == null) {
@@ -377,6 +387,7 @@ public class SchedulingService {
         Patient patient = lock(Patient.class, appointment.patient.id, "Patient");
         requirePatientAvailability(patient.id, destination, appointment.id);
         Slot previousSlot = appointment.slot;
+        if (formerDoctor != nextDoctor) doctorMail.enqueue(appointment,"cancelled");
         appointment.slot = destination;
         appointment.doctor = destination.doctor;
         appointment.activeSlotId = destination.id;
@@ -388,6 +399,8 @@ public class SchedulingService {
         riskService.score(appointment);
         audit(appointment, "RESCHEDULED", StaffAccess.current().username(), "Moved to " + destination.startsAt + ".");
         offerNext(previousSlot);
+        notifyPatient(appointment, "rescheduled");
+        doctorMail.enqueue(appointment,formerDoctor==nextDoctor?"rescheduled":"booked");
         return appointmentView(appointment);
     }
 
@@ -453,7 +466,13 @@ public class SchedulingService {
 
     private Appointment createBooking(Patient patient, Doctor doctor, Slot slot, boolean emergency, boolean overflow,
             String actor) {
+        return createBooking(patient, doctor, slot, emergency, overflow, actor, false);
+    }
+
+    private Appointment createBooking(Patient patient, Doctor doctor, Slot slot, boolean emergency, boolean overflow,
+            String actor, boolean approved) {
         Appointment appointment = new Appointment();
+        appointment.confirmed = approved;
         appointment.patient = patient;
         appointment.doctor = doctor;
         appointment.slot = slot;
@@ -467,10 +486,23 @@ public class SchedulingService {
             riskService.score(appointment);
         }
         em.persist(appointment);
+        if (approved) {
+            doctorMail.confirmation(appointment);
+        } else if (!emergency) {
+            notifyPatient(appointment, "booked");
+            doctorMail.enqueue(appointment,"booked");
+        }
         String details = emergency ? (overflow ? "Emergency overflow assigned to the on-call doctor."
                 : "Emergency reserved slot assigned.") : "Appointment booked.";
         audit(appointment, overflow ? "EMERGENCY_OVERFLOW" : "BOOKED", actor, details);
         return appointment;
+    }
+
+    private void notifyPatient(Appointment visit, String change) {
+        Patient patient = (Patient) org.hibernate.Hibernate.unproxy(visit.patient);
+        Doctor doctor = (Doctor) org.hibernate.Hibernate.unproxy(visit.doctor);
+        events.publishEvent(new VisitMail.Notice(patient.email, change, doctor.name,
+                visit.scheduledAt, clock.getZone().getId()));
     }
 
     private void changeStatus(Appointment appointment, AppointmentStatus status, String actor) {
@@ -497,6 +529,8 @@ public class SchedulingService {
         });
         if (status == AppointmentStatus.CANCELLED && !appointment.emergency) {
             offerNext(appointment.slot);
+            notifyPatient(appointment, "cancelled");
+            doctorMail.enqueue(appointment,"cancelled");
         }
     }
 
@@ -549,7 +583,37 @@ public class SchedulingService {
         entry.doctor = doctor;
         entry.createdAt = time;
         em.persist(entry);
+        doctorMail.request(entry);
         return waitlistView(entry, time);
+    }
+
+    long approveRequest(long id, Long slotId, LocalDateTime start, LocalDateTime end) {
+        Long doctorId = StaffAccess.current().doctorId();
+        if (doctorId == null) throw ApiProblem.forbidden("Doctor required.");
+        Doctor doctor = lock(Doctor.class, doctorId, "Doctor");
+        requireActive(doctor);
+        WaitlistEntry entry = em.createQuery("from WaitlistEntry w where w.id=:id and w.doctor.id=:doctor", WaitlistEntry.class)
+                .setParameter("id", id).setParameter("doctor", doctorId).getResultStream().findFirst()
+                .orElseThrow(() -> ApiProblem.missing("Request not found."));
+        boolean held = entry.status == WaitlistStatus.OFFERED;
+        if (!held && entry.status != WaitlistStatus.WAITING) throw ApiProblem.conflict("Request already closed.");
+        if (held && !entry.slot.id.equals(slotId)) throw ApiProblem.conflict("Use the held time.");
+        if (slotId == null) {
+            if (start == null || end == null) throw ApiProblem.bad("Choose a time.");
+            slotId = addSlot(new TimeInput(doctorId, start, end)).id();
+        }
+        Slot slot = require(Slot.class, slotId, "Slot");
+        if (!slot.doctor.id.equals(doctorId)) throw ApiProblem.missing("Slot not found.");
+        slot = lockedSlot(slotId);
+        requireRegularSlot(slot, held);
+        Patient patient = lock(Patient.class, entry.patient.id, "Patient");
+        requireActive(patient);
+        requirePatientAvailability(patient.id, slot, null);
+        entry.status = WaitlistStatus.BOOKED;
+        entry.slot = slot;
+        Appointment visit = createBooking(patient, doctor, slot, false, false, StaffAccess.current().username(), true);
+        audit(visit, "CONFIRMED", StaffAccess.current().username(), "Doctor approved waitlist request #" + id);
+        return visit.id;
     }
 
     AppointmentView acceptOffer(long id) {
@@ -835,7 +899,9 @@ public class SchedulingService {
     }
 
     private static DoctorView doctorView(Doctor d) {
-        return new DoctorView(d.id, d.name, d.specialty, d.email, d.department.id, d.department.name, d.obstetric, d.active);
+        boolean admin="ADMIN".equals(StaffAccess.current().role());
+        return new DoctorView(d.id,d.name,d.specialty,d.email,d.department.id,d.department.name,d.obstetric,d.active,
+                admin ? d.birthDate : null, admin ? d.phone : null);
     }
 
     private static PatientView patientView(Patient p, long[] outcomes) {
